@@ -20,7 +20,7 @@ class JwtServiceTest {
     private final JwtService service = new JwtService(mapper, props(SECRET, 24));
 
     private static JudgexProps props(String secret, int ttlHours) {
-        return new JudgexProps(secret, ttlHours, null, null, null, null, null);
+        return new JudgexProps(secret, ttlHours, null, null, null, null, null, null);
     }
 
     private static String[] split(String token) {

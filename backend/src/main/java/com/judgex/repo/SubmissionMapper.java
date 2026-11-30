@@ -37,9 +37,12 @@ public interface SubmissionMapper {
 
     List<Dto.TestResultRow> results(@Param("submissionId") long submissionId);
 
-    int markRunningRow(@Param("id") long id, @Param("now") LocalDateTime now);
+    int markRunningRow(@Param("id") long id,
+                       @Param("attempt") int attempt,
+                       @Param("now") LocalDateTime now);
 
     int finishRow(@Param("id") long id,
+                  @Param("attempt") int attempt,
                   @Param("status") String status,
                   @Param("verdict") String verdict,
                   @Param("score") int score,
@@ -49,9 +52,12 @@ public interface SubmissionMapper {
 
     int deleteResults(@Param("submissionId") long submissionId);
 
-    int resetRow(@Param("id") long id);
+    int resetRow(@Param("id") long id,
+                 @Param("attempt") int attempt,
+                 @Param("now") LocalDateTime now);
 
     int insertResult(@Param("submissionId") long submissionId,
+                     @Param("attempt") int attempt,
                      @Param("caseId") long caseId,
                      @Param("ordinal") int ordinal,
                      @Param("verdict") String verdict,
@@ -106,28 +112,36 @@ public interface SubmissionMapper {
         return selectCompileOutput(id);
     }
 
-    /** @return 0 when the submission is already terminal, i.e. this run is a replay. */
-    default int markRunning(long id) {
-        return markRunningRow(id, LocalDateTime.now());
+    /** @return 0 when this attempt is stale or the submission is already terminal. */
+    default int markRunning(long id, int attempt) {
+        return markRunningRow(id, attempt, LocalDateTime.now());
     }
 
     /**
      * @return rows written: 0 means the submission was already terminal, i.e. this verdict is
      *         late (replayed task or expired lease) and must not overwrite what the user saw.
      */
-    default int finish(long id, String status, String verdict, int score, String compileOutput, long totalTimeMs) {
-        return finishRow(id, status, verdict, score, compileOutput, totalTimeMs, LocalDateTime.now());
+    default int finish(long id, int attempt, String status, String verdict, int score,
+                       String compileOutput, long totalTimeMs) {
+        return finishRow(id, attempt, status, verdict, score, compileOutput, totalTimeMs,
+                LocalDateTime.now());
     }
 
-    /** Re-queueing a task must not leave the half-written results of the previous attempt behind. */
-    default void resetForRetry(long id) {
+    /**
+     * Reset only the attempt that still owns the run. This is called inside the lease-recovery
+     * transaction; a 0 result means a newer attempt or a terminal verdict already won.
+     */
+    default boolean resetForRetry(long id, int attempt) {
+        if (resetRow(id, attempt, LocalDateTime.now()) == 0) {
+            return false;
+        }
         deleteResults(id);
-        resetRow(id);
+        return true;
     }
 
-    default void addResult(long submissionId, long caseId, int ordinal, String verdict,
-                           int timeMs, int memoryKb, String stdout, String stderr, int points) {
-        insertResult(submissionId, caseId, ordinal, verdict, timeMs, memoryKb,
+    default int addResult(long submissionId, int attempt, long caseId, int ordinal, String verdict,
+                          int timeMs, int memoryKb, String stdout, String stderr, int points) {
+        return insertResult(submissionId, attempt, caseId, ordinal, verdict, timeMs, memoryKb,
                 truncate(stdout), truncate(stderr), points);
     }
 

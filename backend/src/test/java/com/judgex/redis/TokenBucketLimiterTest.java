@@ -18,7 +18,7 @@ class TokenBucketLimiterTest {
 
     private static JudgexProps props() {
         return new JudgexProps("test-secret", 1, null, null, null,
-                new JudgexProps.Redis(false, "test:"), null);
+                new JudgexProps.Redis(false, "test:"), null, null);
     }
 
     private static TokenBucketLimiter limiter() {

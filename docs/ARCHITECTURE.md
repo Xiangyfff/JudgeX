@@ -40,7 +40,7 @@
                                    submission 终态，不再流转
 ```
 
-- **状态流转用条件更新而不是版本号**：认领是 `UPDATE ... WHERE id = ? AND status = 'QUEUED'`，影响 0 行就说明被别人抢走了。没有 `version` 列，也就不存在读-改-写这种竞态窗口，多实例部署不需要额外加锁。
+- **状态流转用条件更新而不是读-改-写**：认领是 `UPDATE ... WHERE id = ? AND status = 'QUEUED'`，影响 0 行就说明被别人抢走了。每次认领同时把 `attempts + 1`，这个新值就是本次运行的 fencing token。
 - **`SUCCESS` 与 `AC` 的区别**：`SUCCESS` 是"任务跑完了"，`AC` 是"全部用例通过"。任务成功但答案错误，提交判定是 `WA`。
 - 终态不可逆：一旦 `submissions.status` 落终态，后续任何事件都只做幂等忽略。
 
@@ -69,6 +69,8 @@ Worker 循环（事件驱动，2s 兜底）:
 **租约为什么比心跳长**：心跳 3s、租约 45s，比例 15:1。这样即使网络抖 10 秒、GC 停顿几秒，也不会误判 Worker 死亡——**误杀比晚杀代价大得多**（误杀会重复执行，晚杀只是晚几秒出结果）。
 
 看门狗降级成 60s 一次的"安全扫描"：正常情况下过期的租约早被闹钟回收掉了，它扫到东西说明闹钟丢了，日志里会打一条 warn 提醒。回收时 `attempts < 3` 就重新入队（并补一条"有活了"的消息），否则 `deadLetter` 成 `SYSTEM_ERROR`。上限 3 次是为了让"必然失败"的任务尽快收敛，而不是在队列里无限循环。
+
+**旧 attempt 不能写新结果**：提交表的 `run_attempt`、用例写入、任务完成和死信都携带认领轮次。任务回收后新 Worker 拿到更大的 `attempts`，旧 Worker 即使只是网络分区、实际仍在运行，其后续写入也会影响 0 行。
 
 ---
 
@@ -149,8 +151,8 @@ Worker 循环（事件驱动，2s 兜底）:
 | 重复来源 | 防护 | 失败后的表现 |
 | --- | --- | --- |
 | 用户连点两次提交 | `Idempotency-Key` 头 + `(user_id, idem_key)` 唯一索引 | 第二次返回第一次的记录，不重复判题 |
-| 调度器重复派发 | `UPDATE ... WHERE status='QUEUED' AND version=?` | 只有一个 Worker 抢到 |
-| Worker 超时被回收后原任务又跑完 | `test_results` 唯一索引 + 终态写入带 `WHERE status != 终态` | 后到的结果被丢弃，不覆盖 |
+| 调度器重复派发 | `UPDATE ... WHERE status='QUEUED'`，成功后 `attempts + 1` | 只有一个 Worker 抢到 |
+| Worker 超时被回收后原任务又跑完 | `run_attempt = attempts` fencing + `(submission_id, ordinal)` 唯一索引 | 旧轮次的用例和终态写入影响 0 行 |
 
 ---
 
@@ -170,6 +172,8 @@ Worker 循环（事件驱动，2s 兜底）:
 - Worker 并发 4（`JUDGEX_WORKER_CONCURRENCY`），等于同时最多 4 个沙箱进程。
 
 **为什么限并发而不是限 QPS**：这个系统的瓶颈是"CPU 秒"，不是"请求数"。100 个 1ms 的请求不构成压力，4 个 2s 的判题就把机器吃满了。限流应该贴着资源走。
+
+提交创建还会先对当前用户行执行 `SELECT ... FOR UPDATE`。这样"查幂等键、查活跃提交数、插入提交"在同一用户的并发请求之间串行，避免两个请求都看到旧状态后同时插入。
 
 **为什么令牌桶而不是固定窗口**：固定窗口在边界处会放过 2 倍流量（59s 与 61s 各放满一次）。令牌桶按 `perMinute/60` 匀速补充，桶容量设成每分钟上限，突发最多一次满桶，之后必须等补充。
 
@@ -191,7 +195,26 @@ Worker 循环（事件驱动，2s 兜底）:
 2. **Redis 不在写路径上**。任务状态、判题结果只写数据库；Redis 写失败不允许影响判题，`JudgeEngine` 里刷新排行榜是 `try/catch` 包住的旁路。
 3. **统一降级窗口**。`RedisGate` 探测失败后 5s 内直接走兜底，避免每个请求都吃一次 800ms 连接超时。
 
-**没做的事**：没有用 Redis 当队列（`judge_tasks` 的 CAS 认领已经能保证多 Worker 互斥，队列搬走只会把"一个真相"拆成两个）；也没有做题库缓存（6 道题、主键查询、无热点 key，缓存命中率无从谈起）。
+**没做的事**：没有用 Redis 当队列——`judge_tasks` 的 CAS 认领已经能保证多 Worker 互斥，队列搬走只会把"一个真相"拆成两个。
+
+### 9.1 题库统计与读缓存（2026-11-30）
+
+题库列表原来每次请求都 `LEFT JOIN submissions` 现算 `COUNT` 与 `SUM(CASE ...)`，题量一大就是全表聚合；Redis 里也没有任何题库数据（只有限流、存活、排行榜）。现在补了两块，但边界很清楚：**MySQL 是唯一真相，Redis 只是可重建的抄本**。
+
+**统计表**：`problem_stats(problem_id PK, submissions, accepted, updated_at)`，外键 `ON DELETE CASCADE`。计数只走两条路径，且都在原有事务里：
+
+- 创建提交：`submissions.insert` 之后、`tasks.enqueue` 之前 `incrementSubmissions(problemId)`。幂等重放在更早的地方就 `return` 了，走不到这一步。
+- 落终态：`ResultService.finishAndPublish` 里 `finish` 影响 1 行之后，若 `verdict = AC` 再 `incrementAccepted`。`finish` 影响 0 行（重复终态、迟到结果）直接返回 0，不碰统计；发件箱写失败抛异常，整个事务连同 AC 计数一起回滚。
+- 统计行缺失用 `INSERT IGNORE` 的 `ensure` 补零行，读的时候再用 `COALESCE(ps.submissions,0)`，所以"题存在但没人交过"显示 0 而不是消失。
+- V4 迁移用 `INSERT ... SELECT ... GROUP BY p.id` 从历史 `submissions` 一次性回填，回填结果与实时聚合逐项对得上（`ProblemStatsMySqlIT` 校验）。
+
+**读缓存**：`ProblemCacheService` 两个 key 空间——`jx:problem:list:public|admin`（5s + 0～1s 抖动）和 `jx:problem:pkg:{id}`（60min + 0～5min 抖动）。三条约束：
+
+1. **单飞**：同一个 key 同时只允许一个请求回源，其余请求等它的结果（`ConcurrentHashMap<String, CompletableFuture>`，2s 超时后退化为自己查库），避免缓存击穿时把数据库打穿。
+2. **缓存不承载正确性**：Redis 不可用、反序列化失败、写超时，统统回退到数据库，并把坏 key 删掉；TTL 有 1 秒下限，抖动为负时回落到默认值。
+3. **写后失效在 afterCommit**：`ProblemAdminService` 的建/改/删/换测试点都用 `TransactionSynchronization.afterCommit` 删 key——事务回滚就不删，提交后才让旧值失效；删缓存本身失败只记 WARN，绝不回滚写事务。
+
+**为什么不给提交做失效**：提交只让计数变化，列表最多陈旧 5～6 秒就自然过期；为了一个 +1 去删整页缓存，反而会把读放大成写风暴。
 
 ---
 

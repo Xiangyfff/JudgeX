@@ -13,7 +13,8 @@ public record JudgexProps(
         Sandbox sandbox,
         Limits limits,
         Redis redis,
-        Mq mq
+        Mq mq,
+        Cache cache
 ) {
     public record Worker(
             String id,
@@ -67,6 +68,19 @@ public record JudgexProps(
     public record Redis(
             boolean enabled,
             String keyPrefix
+    ) {
+    }
+
+    /**
+     * Cache-aside TTLs. Redis only ever holds snapshots that can be rebuilt from MySQL, so
+     * an aggressive TTL is cheaper than an invalidation bug. Jitter keeps a whole class of
+     * keys from expiring in the same millisecond.
+     */
+    public record Cache(
+            long problemListTtlMs,
+            long problemListJitterMs,
+            long judgePackageTtlMs,
+            long judgePackageJitterMs
     ) {
     }
 

@@ -45,8 +45,6 @@ import java.util.concurrent.atomic.AtomicLong;
 public class SchedulerService {
 
     private static final Logger log = LoggerFactory.getLogger(SchedulerService.class);
-    private static final int MAX_ATTEMPTS = 3;
-
     /** RocketMQ delay levels, in seconds, index 0 == level 1. */
     private static final long[] DELAY_LEVEL_SECONDS = {
             1, 5, 10, 30, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600, 1200, 1800, 3600, 7200
@@ -60,6 +58,7 @@ public class SchedulerService {
     private final JudgexProps props;
     private final PresenceService presence;
     private final TaskDispatch dispatch;
+    private final TaskRecoveryService recovery;
 
     private final Semaphore slots;
     /** Released by the dispatch consumer; one permit is enough to mean "go look". */
@@ -74,7 +73,8 @@ public class SchedulerService {
 
     public SchedulerService(TaskMapper tasks, SubmissionMapper submissions, WorkerMapper workers,
                             JudgeEngine engine, ProgressHub hub, JudgexProps props,
-                            PresenceService presence, TaskDispatch dispatch) {
+                            PresenceService presence, TaskDispatch dispatch,
+                            TaskRecoveryService recovery) {
         this.tasks = tasks;
         this.submissions = submissions;
         this.workers = workers;
@@ -83,6 +83,7 @@ public class SchedulerService {
         this.props = props;
         this.presence = presence;
         this.dispatch = dispatch;
+        this.recovery = recovery;
 
         int concurrency = Math.max(1, props.worker().concurrency());
         this.slots = new Semaphore(concurrency);
@@ -176,11 +177,17 @@ public class SchedulerService {
 
     private void runTask(TaskMapper.ClaimedTask task) {
         try {
-            engine.judge(task.submissionId());
-            tasks.complete(task.id());
+            engine.judge(task.submissionId(), task.attempts());
+            if (!tasks.complete(task.id(), workerId, task.attempts())) {
+                log.warn("task {} attempt {} lost its claim before completion",
+                        task.id(), task.attempts());
+            }
         } catch (Exception e) {
             log.error("task {} failed: {}", task.id(), e.toString(), e);
-            tasks.deadLetter(task.id(), e.getMessage());
+            if (!tasks.deadLetter(task.id(), workerId, task.attempts(), e.getMessage())) {
+                log.warn("task {} attempt {} lost its claim before dead-lettering",
+                        task.id(), task.attempts());
+            }
         } finally {
             active.decrementAndGet();
             slots.release();
@@ -220,7 +227,7 @@ public class SchedulerService {
             dispatch.leaseAlarm(taskId, state.submissionId(), delayLevelFor(remainingMs));
             return;
         }
-        expire(new TaskMapper.Lease(taskId, state.submissionId(), state.attempts()));
+        recover(new TaskMapper.Lease(taskId, state.submissionId(), state.workerId(), state.attempts()));
     }
 
     /**
@@ -237,7 +244,7 @@ public class SchedulerService {
             log.warn("safety sweep found {} expired lease(s); delay alarms should have handled them", expired.size());
         }
         for (TaskMapper.Lease lease : expired) {
-            expire(lease);
+            recover(lease);
         }
         workers.prune(60_000);
     }
@@ -246,26 +253,35 @@ public class SchedulerService {
      * Requeue a task whose owner stopped renewing its lease. Bounded retries turn a
      * permanently broken submission into a visible DEAD task instead of an endless loop.
      */
-    private void expire(TaskMapper.Lease lease) {
-        if (lease.attempts() >= MAX_ATTEMPTS) {
-            tasks.deadLetter(lease.taskId(), "lease expired after " + lease.attempts() + " attempts");
-            submissions.finish(lease.submissionId(), "DONE", "SYSTEM_ERROR", 0,
-                    "judge node lost after " + lease.attempts() + " attempts", 0);
-            hub.finish(lease.submissionId(), Map.of(
-                    "row", submissions.find(lease.submissionId()).orElse(null),
-                    "cases", List.of(),
-                    "compileOutput", ""));
-            log.warn("task {} dead-lettered after {} attempts", lease.taskId(), lease.attempts());
-            return;
-        }
-        if (tasks.requeue(lease.taskId())) {
-            submissions.resetForRetry(lease.submissionId());
-            hub.publish(lease.submissionId(), "status",
-                    Map.of("status", "QUEUED", "submissionId", lease.submissionId(), "reason", "lease expired"));
-            // Same ping as a fresh submission: the task is claimable again.
-            dispatch.taskQueued(lease.submissionId());
-            log.warn("reclaimed task {} (submission {}) attempt {}", lease.taskId(), lease.submissionId(),
-                    lease.attempts());
+    private void recover(TaskMapper.Lease lease) {
+        try {
+            TaskRecoveryService.Outcome outcome = recovery.recover(lease);
+            switch (outcome) {
+                case REQUEUED -> {
+                    hub.publish(lease.submissionId(), "status", Map.of(
+                            "status", "QUEUED",
+                            "submissionId", lease.submissionId(),
+                            "reason", "lease expired"));
+                    dispatch.taskQueued(lease.submissionId());
+                    log.warn("reclaimed task {} (submission {}) attempt {}",
+                            lease.taskId(), lease.submissionId(), lease.attempts());
+                }
+                case DEAD -> {
+                    hub.finish(lease.submissionId(), Map.of(
+                            "row", submissions.find(lease.submissionId()).orElse(null),
+                            "cases", List.of(),
+                            "compileOutput", ""));
+                    log.warn("task {} dead-lettered after {} attempts",
+                            lease.taskId(), lease.attempts());
+                }
+                case ALREADY_DONE -> log.info("task {} was completed by attempt {}",
+                        lease.taskId(), lease.attempts());
+                case STALE -> log.info("ignored stale lease recovery for task {} attempt {}",
+                        lease.taskId(), lease.attempts());
+            }
+        } catch (Exception e) {
+            log.warn("lease recovery for task {} attempt {} failed: {}",
+                    lease.taskId(), lease.attempts(), e.toString());
         }
     }
 

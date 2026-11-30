@@ -4,6 +4,7 @@ import com.judgex.config.JudgexProps;
 import com.judgex.repo.ProblemMapper;
 import com.judgex.repo.SubmissionMapper;
 import com.judgex.redis.LeaderboardService;
+import com.judgex.redis.ProblemCacheService;
 import com.judgex.sandbox.ExecResult;
 import com.judgex.sandbox.LanguageRegistry;
 import com.judgex.sandbox.SandboxRunner;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -38,6 +40,7 @@ import static org.mockito.Mockito.when;
 class JudgeEngineJudgeTest {
 
     private static final long SUBMISSION_ID = 42L;
+    private static final int ATTEMPT = 3;
 
     private final SubmissionMapper submissions = mock(SubmissionMapper.class);
     private final ProblemMapper problems = mock(ProblemMapper.class);
@@ -46,6 +49,7 @@ class JudgeEngineJudgeTest {
     private final ProgressHub hub = mock(ProgressHub.class);
     private final LeaderboardService leaderboard = mock(LeaderboardService.class);
     private final ResultService results = mock(ResultService.class);
+    private final ProblemCacheService cache = mock(ProblemCacheService.class);
 
     @TempDir
     Path workDir;
@@ -59,13 +63,20 @@ class JudgeEngineJudgeTest {
                 "java", "QUEUED", null, 0, 0, 0, 0, "2026-01-01 00:00:00", null);
         JudgexProps props = new JudgexProps("test-secret", 1, null,
                 new JudgexProps.Sandbox("local", 4096, workDir.toString(), "", "", "", 0, 0),
-                null, null, null);
+                null, null, null, null);
         engine = new JudgeEngine(submissions, problems, languages, sandbox, hub, props,
-                leaderboard, results);
+                leaderboard, results, cache);
+        // The cache is transparent here: calling through it must reach the mapper stub.
+        when(cache.judgeCases(anyLong(), any())).thenAnswer(call -> {
+            Supplier<List<ProblemMapper.JudgeCase>> loader = call.getArgument(1);
+            return loader.get();
+        });
 
         when(submissions.find(SUBMISSION_ID)).thenReturn(Optional.of(row));
-        when(submissions.markRunning(SUBMISSION_ID)).thenReturn(1);
+        when(submissions.markRunning(SUBMISSION_ID, ATTEMPT)).thenReturn(1);
         when(submissions.results(SUBMISSION_ID)).thenReturn(List.of());
+        when(problems.judgeCases(row.problemId())).thenReturn(List.of(
+                new ProblemMapper.JudgeCase(10L, 1, "", "", 100, 1000, 256, "STDIN", null)));
     }
 
     private static LanguageRegistry.Language javaLanguage() {
@@ -82,16 +93,15 @@ class JudgeEngineJudgeTest {
         when(sandbox.exec(anyList(), any(Path.class), anyString(), anyInt(), anyInt(), anyInt()))
                 .thenReturn(new ExecResult(1, "", "Main.java:1: error: ';' expected",
                         12, 12, 0, false, false, null));
-        when(results.finishAndPublish(row, "CE", 0, "Main.java:1: error: ';' expected", 12L))
+        when(results.finishAndPublish(row, "CE", 0, "Main.java:1: error: ';' expected", 12L, ATTEMPT))
                 .thenReturn(true);
 
-        engine.judge(SUBMISSION_ID);
+        engine.judge(SUBMISSION_ID, ATTEMPT);
 
-        verify(results).finishAndPublish(row, "CE", 0, "Main.java:1: error: ';' expected", 12L);
+        verify(results).finishAndPublish(row, "CE", 0, "Main.java:1: error: ';' expected", 12L, ATTEMPT);
         verify(hub).finish(eq(SUBMISSION_ID), anyMap());
-        verify(submissions, never()).addResult(anyLong(), anyLong(), anyInt(), anyString(),
+        verify(submissions, never()).addResult(anyLong(), anyInt(), anyLong(), anyInt(), anyString(),
                 anyInt(), anyInt(), anyString(), anyString(), anyInt());
-        verify(problems, never()).judgeCases(anyLong());
     }
 
     @Test
@@ -101,12 +111,12 @@ class JudgeEngineJudgeTest {
         when(submissions.source(SUBMISSION_ID)).thenReturn("class Main {}");
         when(sandbox.exec(anyList(), any(Path.class), anyString(), anyInt(), anyInt(), anyInt()))
                 .thenReturn(new ExecResult(-1, "", "", 0, -1, 0, false, false, "docker daemon down"));
-        when(results.finishAndPublish(row, "SYSTEM_ERROR", 0, "", 0L)).thenReturn(true);
+        when(results.finishAndPublish(row, "SYSTEM_ERROR", 0, "", 0L, ATTEMPT)).thenReturn(true);
 
-        engine.judge(SUBMISSION_ID);
+        engine.judge(SUBMISSION_ID, ATTEMPT);
 
-        verify(results).finishAndPublish(row, "SYSTEM_ERROR", 0, "", 0L);
-        verify(submissions, never()).addResult(anyLong(), anyLong(), anyInt(), anyString(),
+        verify(results).finishAndPublish(row, "SYSTEM_ERROR", 0, "", 0L, ATTEMPT);
+        verify(submissions, never()).addResult(anyLong(), anyInt(), anyLong(), anyInt(), anyString(),
                 anyInt(), anyInt(), anyString(), anyString(), anyInt());
     }
 
@@ -115,12 +125,12 @@ class JudgeEngineJudgeTest {
     void unsupportedLanguageProducesSystemError() {
         when(languages.get("java")).thenReturn(null);
         when(results.finishAndPublish(row, "SYSTEM_ERROR", 0,
-                "language not supported on this node: java", 0L)).thenReturn(true);
+                "language not supported on this node: java", 0L, ATTEMPT)).thenReturn(true);
 
-        engine.judge(SUBMISSION_ID);
+        engine.judge(SUBMISSION_ID, ATTEMPT);
 
         verify(results).finishAndPublish(row, "SYSTEM_ERROR", 0,
-                "language not supported on this node: java", 0L);
+                "language not supported on this node: java", 0L, ATTEMPT);
         verifyNoInteractions(sandbox);
         verifyNoInteractions(problems);
     }
@@ -128,9 +138,9 @@ class JudgeEngineJudgeTest {
     @Test
     @DisplayName("submission 已是终态（markRunning 返回 0）时直接跳过，不编译不判题")
     void alreadyFinishedSubmissionIsSkipped() {
-        when(submissions.markRunning(SUBMISSION_ID)).thenReturn(0);
+        when(submissions.markRunning(SUBMISSION_ID, ATTEMPT)).thenReturn(0);
 
-        engine.judge(SUBMISSION_ID);
+        engine.judge(SUBMISSION_ID, ATTEMPT);
 
         verifyNoInteractions(languages);
         verifyNoInteractions(sandbox);

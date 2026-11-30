@@ -33,13 +33,13 @@
     </select>
 
     <select id="selectState" resultType="com.judgex.repo.TaskMapper$TaskState">
-        SELECT id, submission_id, attempts, status, lease_expires_at
+        SELECT id, submission_id, worker_id, attempts, status, lease_expires_at
         FROM judge_tasks
         WHERE id = #{taskId}
     </select>
 
     <select id="selectExpiredLeases" resultType="com.judgex.repo.TaskMapper$Lease">
-        SELECT id, submission_id, attempts
+        SELECT id, submission_id, worker_id, attempts
         FROM judge_tasks
         WHERE status = 'ASSIGNED'
           AND lease_expires_at &lt; #{now}
@@ -56,6 +56,8 @@
                updated_at = #{now}
          WHERE id = #{taskId}
            AND status = 'ASSIGNED'
+           AND worker_id = #{workerId}
+           AND attempts = #{attempt}
     </update>
 
     <update id="renewLeases">
@@ -69,12 +71,18 @@
         UPDATE judge_tasks
            SET status = 'DONE', lease_expires_at = NULL, updated_at = #{now}
          WHERE id = #{taskId}
+           AND status = 'ASSIGNED'
+           AND worker_id = #{workerId}
+           AND attempts = #{attempt}
     </update>
 
     <update id="deadLetter">
         UPDATE judge_tasks
            SET status = 'DEAD', lease_expires_at = NULL, last_error = #{error}, updated_at = #{now}
          WHERE id = #{taskId}
+           AND status = 'ASSIGNED'
+           AND worker_id = #{workerId}
+           AND attempts = #{attempt}
     </update>
 
     <select id="selectSubmissionId" resultType="java.lang.Long">

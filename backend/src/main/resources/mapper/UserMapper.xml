@@ -14,6 +14,13 @@
         WHERE id = #{id}
     </select>
 
+    <select id="lockById" resultType="long">
+        SELECT id
+        FROM users
+        WHERE id = #{id}
+        FOR UPDATE
+    </select>
+
     <insert id="insertRow">
         INSERT INTO users (username, password_hash, display_name, role)
         VALUES (#{username}, #{passwordHash}, #{displayName}, #{role})

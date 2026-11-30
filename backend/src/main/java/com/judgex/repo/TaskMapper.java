@@ -16,11 +16,12 @@ public interface TaskMapper {
     record ClaimedTask(long id, long submissionId, int attempts) {
     }
 
-    record Lease(long taskId, long submissionId, int attempts) {
+    record Lease(long taskId, long submissionId, String workerId, int attempts) {
     }
 
     /** Everything a lease alarm needs to decide whether it is still relevant. */
-    record TaskState(long taskId, long submissionId, int attempts, String status, LocalDateTime leaseExpiresAt) {
+    record TaskState(long taskId, long submissionId, String workerId, int attempts,
+                     String status, LocalDateTime leaseExpiresAt) {
     }
 
     int insertEnqueue(@Param("submissionId") long submissionId);
@@ -38,15 +39,25 @@ public interface TaskMapper {
 
     List<Lease> selectExpiredLeases(@Param("now") LocalDateTime now, @Param("limit") int limit);
 
-    int requeueRow(@Param("taskId") long taskId, @Param("now") LocalDateTime now);
+    int requeueRow(@Param("taskId") long taskId,
+                   @Param("workerId") String workerId,
+                   @Param("attempt") int attempt,
+                   @Param("now") LocalDateTime now);
 
     int renewLeases(@Param("workerId") String workerId,
                     @Param("leaseUntil") LocalDateTime leaseUntil,
                     @Param("now") LocalDateTime now);
 
-    int complete(@Param("taskId") long taskId, @Param("now") LocalDateTime now);
+    int complete(@Param("taskId") long taskId,
+                 @Param("workerId") String workerId,
+                 @Param("attempt") int attempt,
+                 @Param("now") LocalDateTime now);
 
-    int deadLetter(@Param("taskId") long taskId, @Param("error") String error, @Param("now") LocalDateTime now);
+    int deadLetter(@Param("taskId") long taskId,
+                   @Param("workerId") String workerId,
+                   @Param("attempt") int attempt,
+                   @Param("error") String error,
+                   @Param("now") LocalDateTime now);
 
     Long selectSubmissionId(@Param("taskId") long taskId);
 
@@ -81,8 +92,8 @@ public interface TaskMapper {
         return selectExpiredLeases(LocalDateTime.now(), limit);
     }
 
-    default boolean requeue(long taskId) {
-        return requeueRow(taskId, LocalDateTime.now()) == 1;
+    default boolean requeue(long taskId, String workerId, int attempt) {
+        return requeueRow(taskId, workerId, attempt, LocalDateTime.now()) == 1;
     }
 
     /**
@@ -94,12 +105,13 @@ public interface TaskMapper {
         return renewLeases(workerId, now.plusSeconds(leaseSeconds), now);
     }
 
-    default void complete(long taskId) {
-        complete(taskId, LocalDateTime.now());
+    default boolean complete(long taskId, String workerId, int attempt) {
+        return complete(taskId, workerId, attempt, LocalDateTime.now()) == 1;
     }
 
-    default void deadLetter(long taskId, String error) {
-        deadLetter(taskId, error == null ? "unknown" : truncate(error), LocalDateTime.now());
+    default boolean deadLetter(long taskId, String workerId, int attempt, String error) {
+        return deadLetter(taskId, workerId, attempt,
+                error == null ? "unknown" : truncate(error), LocalDateTime.now()) == 1;
     }
 
     default long submissionIdOf(long taskId) {

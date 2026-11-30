@@ -5,8 +5,10 @@ import com.judgex.common.ApiException;
 import com.judgex.config.JudgexProps;
 import com.judgex.mq.TaskDispatch;
 import com.judgex.repo.ProblemMapper;
+import com.judgex.repo.ProblemStatsMapper;
 import com.judgex.repo.SubmissionMapper;
 import com.judgex.repo.TaskMapper;
+import com.judgex.repo.UserMapper;
 import com.judgex.redis.TokenBucketLimiter;
 import com.judgex.sandbox.LanguageRegistry;
 import com.judgex.web.dto.Dto;
@@ -29,23 +31,29 @@ public class SubmissionService {
     private final SubmissionMapper submissions;
     private final ProblemMapper problems;
     private final TaskMapper tasks;
+    private final UserMapper users;
     private final LanguageRegistry languages;
     private final JudgexProps props;
     private final ProgressHub hub;
     private final TokenBucketLimiter limiter;
     private final TaskDispatch dispatch;
+    private final ProblemStatsMapper stats;
 
     public SubmissionService(SubmissionMapper submissions, ProblemMapper problems, TaskMapper tasks,
+                             UserMapper users,
                              LanguageRegistry languages, JudgexProps props, ProgressHub hub,
-                             TokenBucketLimiter limiter, TaskDispatch dispatch) {
+                             TokenBucketLimiter limiter, TaskDispatch dispatch,
+                             ProblemStatsMapper stats) {
         this.submissions = submissions;
         this.problems = problems;
         this.tasks = tasks;
+        this.users = users;
         this.languages = languages;
         this.props = props;
         this.hub = hub;
         this.limiter = limiter;
         this.dispatch = dispatch;
+        this.stats = stats;
     }
 
     @Transactional
@@ -62,8 +70,11 @@ public class SubmissionService {
         if (!languages.supports(req.language())) {
             throw ApiException.badRequest("language not available on this node: " + req.language());
         }
-        Dto.ProblemSummary problem = problems.find(req.problemId())
-                .orElseThrow(() -> ApiException.notFound("problem"));
+        // Serialize this user's create path. It makes both idempotency replay and the
+        // "one active submission" check atomic across requests and application instances.
+        // This must be the transaction's first read: a consistent read before the lock would
+        // establish an old REPEATABLE READ snapshot and miss the request that just committed.
+        users.lock(user.id());
 
         if (idemKey != null && !idemKey.isBlank()) {
             var existing = submissions.findIdByIdem(user.id(), idemKey);
@@ -73,6 +84,9 @@ public class SubmissionService {
             }
         }
 
+        Dto.ProblemSummary problem = problems.find(req.problemId())
+                .orElseThrow(() -> ApiException.notFound("problem"));
+
         enforceRate(user.id());
         if (submissions.activeCount(user.id()) >= props.limits().maxActivePerUser()) {
             throw ApiException.tooMany("you already have a submission in flight; wait for it to finish");
@@ -80,6 +94,9 @@ public class SubmissionService {
 
         long id = submissions.insert(user.id(), problem.id(), req.language(), req.sourceCode(),
                 idemKey == null || idemKey.isBlank() ? null : idemKey);
+        // Same transaction as the submission row: counters can never see a row that was
+        // rolled back, and a retried idempotent request returns before reaching this line.
+        stats.incrementSubmissions(problem.id());
         tasks.enqueue(id);
         // Nudge the cluster: the row is committed with this transaction, so the ping goes out
         // after commit. A lost ping only costs one fallback poll — the task row is the truth.

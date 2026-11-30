@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class JudgeEngineTest {
 
     /** classify()/dominant()/shownMs() touch no instance state, so null collaborators are safe. */
-    private final JudgeEngine engine = new JudgeEngine(null, null, null, null, null, null, null, null);
+    private final JudgeEngine engine = new JudgeEngine(null, null, null, null, null, null, null, null, null);
 
     private static ExecResult result(int exitCode, String stdout, String stderr,
                                      long timeMs, long runMs, boolean timedOut, boolean overflow) {

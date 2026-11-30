@@ -75,22 +75,16 @@
         ORDER BY ordinal
     </select>
 
-    <!--
-      Starting a judge run is the first write of that run: if the submission is already
-      terminal the replay is abandoned here, before any test result can be appended.
-      0 affected rows tells the engine to stop.
-    -->
+    <!-- attempts is the fencing token: a newer claim invalidates every older run. -->
     <update id="markRunningRow">
         UPDATE submissions
-           SET status = 'RUNNING', started_at = #{now}
+           SET status = 'RUNNING', run_attempt = #{attempt}, started_at = #{now}
          WHERE id = #{id}
-           AND status &lt;&gt; 'DONE'
+           AND status = 'QUEUED'
+           AND run_attempt &lt; #{attempt}
     </update>
 
-    <!--
-      Terminal-state guard: a replayed or duplicated judge run must never overwrite the
-      verdict the user already saw. 0 affected rows tells the caller to drop the late result.
-    -->
+    <!-- A terminal write belongs to exactly the attempt that currently owns the RUNNING row. -->
     <update id="finishRow">
         UPDATE submissions
            SET status = #{status},
@@ -100,7 +94,8 @@
                total_time_ms = #{totalTimeMs},
                finished_at = #{now}
          WHERE id = #{id}
-           AND status &lt;&gt; 'DONE'
+           AND status = 'RUNNING'
+           AND run_attempt = #{attempt}
     </update>
 
     <delete id="deleteResults">
@@ -111,13 +106,19 @@
         UPDATE submissions
            SET status = 'QUEUED', verdict = NULL, started_at = NULL
          WHERE id = #{id}
+           AND status = 'RUNNING'
+           AND run_attempt = #{attempt}
     </update>
 
     <insert id="insertResult">
         INSERT INTO test_results (submission_id, case_id, ordinal, verdict,
                                   time_ms, memory_kb, stdout, stderr, points)
-        VALUES (#{submissionId}, #{caseId}, #{ordinal}, #{verdict},
-                #{timeMs}, #{memoryKb}, #{stdout}, #{stderr}, #{points})
+        SELECT s.id, #{caseId}, #{ordinal}, #{verdict},
+               #{timeMs}, #{memoryKb}, #{stdout}, #{stderr}, #{points}
+        FROM submissions s
+        WHERE s.id = #{submissionId}
+          AND s.status = 'RUNNING'
+          AND s.run_attempt = #{attempt}
     </insert>
 
     <select id="activeCount" resultType="int">

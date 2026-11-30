@@ -4,6 +4,7 @@ import com.judgex.config.JudgexProps;
 import com.judgex.repo.ProblemMapper;
 import com.judgex.repo.SubmissionMapper;
 import com.judgex.redis.LeaderboardService;
+import com.judgex.redis.ProblemCacheService;
 import com.judgex.sandbox.ExecResult;
 import com.judgex.sandbox.LanguageRegistry;
 import com.judgex.sandbox.SandboxRunner;
@@ -47,10 +48,12 @@ public class JudgeEngine {
     private final JudgexProps props;
     private final LeaderboardService leaderboard;
     private final ResultService results;
+    private final ProblemCacheService cache;
 
     public JudgeEngine(SubmissionMapper submissions, ProblemMapper problems, LanguageRegistry languages,
                        SandboxRunner sandbox, ProgressHub hub, JudgexProps props,
-                       LeaderboardService leaderboard, ResultService results) {
+                       LeaderboardService leaderboard, ResultService results,
+                       ProblemCacheService cache) {
         this.submissions = submissions;
         this.problems = problems;
         this.languages = languages;
@@ -59,9 +62,10 @@ public class JudgeEngine {
         this.props = props;
         this.leaderboard = leaderboard;
         this.results = results;
+        this.cache = cache;
     }
 
-    public void judge(long submissionId) {
+    public void judge(long submissionId, int attempt) {
         MDC.put("traceId", "judge-" + submissionId);
         long startedAt = System.currentTimeMillis();
         Path workDir = null;
@@ -73,22 +77,27 @@ public class JudgeEngine {
             }
             // Replays reach here too (reclaimed lease, duplicate dispatch). A submission that is
             // already terminal has an answer the user saw; re-running it can only corrupt it.
-            if (submissions.markRunning(submissionId) == 0) {
-                log.info("submission {} already finished, skipping replay", submissionId);
+            if (submissions.markRunning(submissionId, attempt) == 0) {
+                log.info("submission {} attempt {} is stale or already finished, skipping replay",
+                        submissionId, attempt);
                 return;
             }
             hub.publish(submissionId, "status", Map.of("status", "RUNNING", "submissionId", submissionId));
 
             LanguageRegistry.Language lang = languages.get(row.language());
             if (lang == null) {
-                finish(submissionId, "SYSTEM_ERROR", 0, "language not supported on this node: " + row.language(), 0);
+                finish(submissionId, attempt, "SYSTEM_ERROR", 0,
+                        "language not supported on this node: " + row.language(), 0);
                 return;
             }
 
             String source = submissions.source(submissionId);
-            List<ProblemMapper.JudgeCase> cases = problems.judgeCases(row.problemId());
+            // Cached per problem for an hour: the package only changes through the admin
+            // API, which evicts it inside its own transaction.
+            List<ProblemMapper.JudgeCase> cases = cache.judgeCases(row.problemId(),
+                    () -> problems.judgeCases(row.problemId()));
             if (cases.isEmpty()) {
-                finish(submissionId, "SYSTEM_ERROR", 0, "problem has no test cases", 0);
+                finish(submissionId, attempt, "SYSTEM_ERROR", 0, "problem has no test cases", 0);
                 return;
             }
             // Function-style problems ship only the solution class; the harness turns it into
@@ -97,7 +106,7 @@ public class JudgeEngine {
             if ("FUNCTION".equalsIgnoreCase(first.judgeMode())) {
                 String wrapped = FunctionHarness.wrap(row.language(), first.signature(), source);
                 if (wrapped == null) {
-                    finish(submissionId, "SYSTEM_ERROR", 0,
+                    finish(submissionId, attempt, "SYSTEM_ERROR", 0,
                             "function-style judging is not supported for " + row.language()
                                     + " (signature: " + first.signature() + ")", 0);
                     return;
@@ -113,11 +122,12 @@ public class JudgeEngine {
                 String compileLog = combined(compile);
                 long compileTimeMs = compile.effectiveMs();
                 if (compile.error() != null) {
-                    finish(submissionId, "SYSTEM_ERROR", 0, compileLog, 0);
+                    finish(submissionId, attempt, "SYSTEM_ERROR", 0, compileLog, 0);
                     return;
                 }
                 if (compile.timedOut() || compile.exitCode() != 0) {
-                    finish(submissionId, "CE", 0, compileLog.isBlank() ? "compilation failed" : compileLog,
+                    finish(submissionId, attempt, "CE", 0,
+                            compileLog.isBlank() ? "compilation failed" : compileLog,
                             compileTimeMs);
                     return;
                 }
@@ -147,9 +157,13 @@ public class JudgeEngine {
                     passed++;
                     score += c.points();
                 } else {
-                    submissions.addResult(submissionId, c.id(), c.ordinal(), verdict,
+                    if (submissions.addResult(submissionId, attempt, c.id(), c.ordinal(), verdict,
                             (int) effective, r.memoryKb(),
-                            preview(r.stdout()), preview(r.stderr()), 0);
+                            preview(r.stdout()), preview(r.stderr()), 0) == 0) {
+                        log.info("submission {} attempt {} lost ownership before case {}",
+                                submissionId, attempt, c.ordinal());
+                        return;
+                    }
                     verdicts.add(verdict);
                     hub.publish(submissionId, "case", Map.of(
                             "ordinal", c.ordinal(),
@@ -159,8 +173,13 @@ public class JudgeEngine {
                             "total", cases.size()));
                     continue;
                 }
-                submissions.addResult(submissionId, c.id(), c.ordinal(), "AC",
-                        (int) effective, r.memoryKb(), preview(r.stdout()), preview(r.stderr()), c.points());
+                if (submissions.addResult(submissionId, attempt, c.id(), c.ordinal(), "AC",
+                        (int) effective, r.memoryKb(), preview(r.stdout()), preview(r.stderr()),
+                        c.points()) == 0) {
+                    log.info("submission {} attempt {} lost ownership before case {}",
+                            submissionId, attempt, c.ordinal());
+                    return;
+                }
                 hub.publish(submissionId, "case", Map.of(
                         "ordinal", c.ordinal(),
                         "verdict", "AC",
@@ -171,14 +190,15 @@ public class JudgeEngine {
 
             // Partial credit is intentional: score is the sum of passed case points.
             String overall = verdicts.isEmpty() ? "AC" : dominant(verdicts);
-            finish(submissionId, overall, score, null, totalTime);
+            finish(submissionId, attempt, overall, score, null, totalTime);
             log.info("judged submission {} verdict={} score={} in {}ms (worker {})",
                     submissionId, overall, score, System.currentTimeMillis() - startedAt,
                     Thread.currentThread().getName());
         } catch (Exception e) {
             log.error("judge failed for submission {}: {}", submissionId, e.toString(), e);
             try {
-                finish(submissionId, "SYSTEM_ERROR", 0, "judge crashed: " + e.getMessage(), 0);
+                finish(submissionId, attempt, "SYSTEM_ERROR", 0,
+                        "judge crashed: " + e.getMessage(), 0);
             } catch (Exception ignored) {
                 // nothing else we can do
             }
@@ -188,12 +208,13 @@ public class JudgeEngine {
         }
     }
 
-    private void finish(long submissionId, String verdict, int score, String compileOutput, long totalTime) {
+    private void finish(long submissionId, int attempt, String verdict, int score,
+                        String compileOutput, long totalTime) {
         submissions.find(submissionId).ifPresent(row -> {
             // Verdict + outbox row commit together; delivery to the broker happens later.
             // A submission that already reached a terminal state must not be overwritten by a
             // late result (replayed task, expired lease, duplicated execution).
-            if (!results.finishAndPublish(row, verdict, score, compileOutput, totalTime)) {
+            if (!results.finishAndPublish(row, verdict, score, compileOutput, totalTime, attempt)) {
                 log.info("submission {} already finished, late {} result dropped", submissionId, verdict);
                 return;
             }

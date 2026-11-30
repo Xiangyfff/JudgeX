@@ -3,6 +3,7 @@ package com.judgex.web;
 import com.judgex.auth.AuthFilter;
 import com.judgex.auth.UserPrincipal;
 import com.judgex.common.ApiException;
+import com.judgex.redis.ProblemCacheService;
 import com.judgex.repo.ProblemMapper;
 import com.judgex.web.dto.Dto;
 import org.springframework.web.bind.annotation.*;
@@ -14,14 +15,18 @@ import java.util.List;
 public class ProblemController {
 
     private final ProblemMapper problems;
+    private final ProblemCacheService cache;
 
-    public ProblemController(ProblemMapper problems) {
+    public ProblemController(ProblemMapper problems, ProblemCacheService cache) {
         this.problems = problems;
+        this.cache = cache;
     }
 
     @GetMapping
     public List<Dto.ProblemSummary> list(@RequestAttribute(AuthFilter.USER_ATTR) UserPrincipal user) {
-        return problems.summaries(user.isAdmin());
+        // Public and admin lists are cached separately: an admin list contains drafts that
+        // a normal user must never receive.
+        return cache.problemList(user.isAdmin(), () -> problems.summaries(user.isAdmin()));
     }
 
     @GetMapping("/{id}")

@@ -24,8 +24,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Real-MySQL integration test for the compare-and-set claim. Deliberately named *IT so the
@@ -45,6 +47,7 @@ class TaskClaimMySqlIT {
     private static DriverManagerDataSource dataSource;
     private static SqlSessionFactory factory;
     private static long taskId;
+    private static final AtomicInteger FIXTURE_SEQUENCE = new AtomicInteger();
 
     @BeforeAll
     static void createDatabaseAndFixtures() throws Exception {
@@ -134,6 +137,66 @@ class TaskClaimMySqlIT {
         }
     }
 
+    @Test
+    @DisplayName("旧 worker 或旧 attempt 不能完成任务")
+    void staleWorkerCannotCompleteReclaimedTask() {
+        Fixture fixture = newFixture("fence");
+        try (SqlSession session = factory.openSession(true)) {
+            TaskMapper tasks = session.getMapper(TaskMapper.class);
+            assertThat(tasks.tryClaim(fixture.taskId(), "worker-a", 45)).isTrue();
+            assertThat(tasks.complete(fixture.taskId(), "worker-b", 1)).isFalse();
+            assertThat(tasks.complete(fixture.taskId(), "worker-a", 2)).isFalse();
+            assertThat(tasks.complete(fixture.taskId(), "worker-a", 1)).isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("用例写入受 attempt fencing，且同一用例不能重复落库")
+    void caseWritesAreFencedAndUnique() {
+        Fixture fixture = newFixture("case");
+        try (SqlSession session = factory.openSession(true)) {
+            TaskMapper tasks = session.getMapper(TaskMapper.class);
+            SubmissionMapper submissions = session.getMapper(SubmissionMapper.class);
+            assertThat(tasks.tryClaim(fixture.taskId(), "worker-a", 45)).isTrue();
+            assertThat(submissions.markRunning(fixture.submissionId(), 1)).isEqualTo(1);
+            assertThat(submissions.addResult(
+                    fixture.submissionId(), 1, 1001L, 1, "AC",
+                    10, 0, "ok", "", 20)).isEqualTo(1);
+            assertThat(submissions.addResult(
+                    fixture.submissionId(), 2, 1002L, 2, "AC",
+                    10, 0, "ok", "", 20)).isZero();
+            assertThatThrownBy(() -> submissions.addResult(
+                    fixture.submissionId(), 1, 1001L, 1, "AC",
+                    10, 0, "ok", "", 20))
+                    .hasMessageContaining("Duplicate");
+        }
+    }
+
+    private record Fixture(long submissionId, long taskId) {
+    }
+
+    private static Fixture newFixture(String label) {
+        try (Connection c = dataSource.getConnection()) {
+            String suffix = label + "_" + FIXTURE_SEQUENCE.incrementAndGet();
+            long userId = insertAndReturnKey(c,
+                    "INSERT INTO users (username, password_hash, display_name, role)"
+                            + " VALUES ('" + suffix + "', 'x', 'IT User', 'USER')");
+            long problemId = insertAndReturnKey(c,
+                    "INSERT INTO problems (slug, title, difficulty, statement)"
+                            + " VALUES ('" + suffix + "', 'IT Problem', 'EASY', '')");
+            long submissionId = insertAndReturnKey(c,
+                    "INSERT INTO submissions (user_id, problem_id, language, source_code, status)"
+                            + " VALUES (" + userId + ", " + problemId
+                            + ", 'python', 'print(1)', 'QUEUED')");
+            long id = insertAndReturnKey(c,
+                    "INSERT INTO judge_tasks (submission_id, status) VALUES ("
+                            + submissionId + ", 'QUEUED')");
+            return new Fixture(submissionId, id);
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static Connection adminConnection() throws SQLException {
         try {
             return DriverManager.getConnection(ADMIN_URL, "root", "123456");
@@ -143,9 +206,16 @@ class TaskClaimMySqlIT {
     }
 
     private static void executeSchema(Connection c) throws Exception {
+        executeMigration(c, "/db/migration/V1__init.sql");
+        executeMigration(c, "/db/migration/V2__function_mode.sql");
+        executeMigration(c, "/db/migration/V3__judge_attempt_fencing.sql");
+        executeMigration(c, "/db/migration/V4__problem_stats.sql");
+    }
+
+    private static void executeMigration(Connection c, String resource) throws Exception {
         String sql;
-        try (InputStream in = TaskClaimMySqlIT.class.getResourceAsStream("/db/migration/V1__init.sql")) {
-            assertThat(in).as("V1__init.sql on test classpath").isNotNull();
+        try (InputStream in = TaskClaimMySqlIT.class.getResourceAsStream(resource)) {
+            assertThat(in).as(resource + " on test classpath").isNotNull();
             sql = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
         if (sql.startsWith("\uFEFF")) {

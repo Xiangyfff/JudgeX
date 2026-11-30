@@ -3,6 +3,7 @@ package com.judgex.web;
 import com.judgex.common.ApiException;
 import com.judgex.repo.ProblemMapper;
 import com.judgex.repo.TaskMapper;
+import com.judgex.service.ProblemAdminService;
 import com.judgex.service.SchedulerService;
 import com.judgex.web.dto.Dto;
 import org.springframework.web.bind.annotation.*;
@@ -15,11 +16,14 @@ import java.util.Map;
 public class AdminController {
 
     private final ProblemMapper problems;
+    private final ProblemAdminService adminService;
     private final SchedulerService scheduler;
     private final TaskMapper tasks;
 
-    public AdminController(ProblemMapper problems, SchedulerService scheduler, TaskMapper tasks) {
+    public AdminController(ProblemMapper problems, ProblemAdminService adminService,
+                           SchedulerService scheduler, TaskMapper tasks) {
         this.problems = problems;
+        this.adminService = adminService;
         this.scheduler = scheduler;
         this.tasks = tasks;
     }
@@ -37,36 +41,35 @@ public class AdminController {
     @PostMapping("/problems")
     public Dto.ProblemDetail create(@RequestBody Dto.ProblemUpsertRequest req) {
         validate(req);
-        long id = problems.insert(req);
-        return detail(id);
+        return detail(adminService.create(req));
     }
 
     @PutMapping("/problems/{id}")
     public Dto.ProblemDetail update(@PathVariable long id, @RequestBody Dto.ProblemUpsertRequest req) {
         validate(req);
         problems.find(id).orElseThrow(() -> ApiException.notFound("problem"));
-        problems.update(id, req);
+        adminService.update(id, req);
         return detail(id);
     }
 
     @DeleteMapping("/problems/{id}")
     public void delete(@PathVariable long id) {
         problems.find(id).orElseThrow(() -> ApiException.notFound("problem"));
-        problems.delete(id);
+        adminService.delete(id);
     }
 
     @PutMapping("/problems/{id}/cases")
     public Dto.ProblemDetail replaceCases(@PathVariable long id,
                                           @RequestBody List<Dto.TestCaseUpsertRequest> cases) {
         problems.find(id).orElseThrow(() -> ApiException.notFound("problem"));
-        problems.replaceCases(id, cases);
+        adminService.replaceCases(id, cases);
         return detail(id);
     }
 
     @PostMapping("/problems/{id}/cases")
     public Dto.ProblemDetail addCase(@PathVariable long id, @RequestBody Dto.TestCaseUpsertRequest c) {
         problems.find(id).orElseThrow(() -> ApiException.notFound("problem"));
-        problems.insertCase(id, c);
+        adminService.addCase(id, c);
         return detail(id);
     }
 

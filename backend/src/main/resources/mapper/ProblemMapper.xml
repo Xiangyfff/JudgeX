@@ -3,27 +3,22 @@
 <mapper namespace="com.judgex.repo.ProblemMapper">
 
     <!--
-      Every problem row is decorated with its submission counters. The acceptance
-      rate is computed in SQL (one decimal); COUNT(s.id) = 0 short-circuits the
-      division so an untouched problem reports 0.0 instead of NULL.
+      Every problem row is decorated with its counters from problem_stats. The join is a
+      primary-key lookup on a table with one row per problem, so the list query never
+      touches the submissions table at all. A problem without a stats row (created by an
+      old build, or by seeding) still shows up with zeros thanks to COALESCE.
     -->
     <sql id="summarySelect">
         SELECT p.id, p.slug, p.title, p.difficulty, p.tags,
                p.time_limit_ms, p.memory_limit_mb, p.published,
                p.judge_mode, p.signature,
-               COALESCE(SUM(CASE WHEN s.id IS NULL THEN 0 ELSE 1 END), 0) AS submissions,
-               COALESCE(SUM(CASE WHEN s.verdict = 'AC' THEN 1 ELSE 0 END), 0) AS accepted,
-               CASE WHEN COUNT(s.id) = 0 THEN 0.0
-                    ELSE ROUND(SUM(CASE WHEN s.verdict = 'AC' THEN 1 ELSE 0 END) * 1000.0 / COUNT(s.id)) / 10.0
+               COALESCE(ps.submissions, 0) AS submissions,
+               COALESCE(ps.accepted, 0) AS accepted,
+               CASE WHEN COALESCE(ps.submissions, 0) = 0 THEN 0.0
+                    ELSE ROUND(COALESCE(ps.accepted, 0) * 1000.0 / ps.submissions) / 10.0
                END AS accept_rate
         FROM problems p
-        LEFT JOIN submissions s ON s.problem_id = p.id
-    </sql>
-
-    <sql id="summaryGroupBy">
-        GROUP BY p.id, p.slug, p.title, p.difficulty, p.tags,
-                 p.time_limit_ms, p.memory_limit_mb, p.published,
-                 p.judge_mode, p.signature
+        LEFT JOIN problem_stats ps ON ps.problem_id = p.id
     </sql>
 
     <select id="summaries" resultType="com.judgex.web.dto.Dto$ProblemSummary">
@@ -31,20 +26,17 @@
         <if test="!includeUnpublished">
             WHERE p.published = 1
         </if>
-        <include refid="summaryGroupBy"/>
         ORDER BY p.id
     </select>
 
     <select id="selectById" resultType="com.judgex.web.dto.Dto$ProblemSummary">
         <include refid="summarySelect"/>
         WHERE p.id = #{id}
-        <include refid="summaryGroupBy"/>
     </select>
 
     <select id="selectBySlug" resultType="com.judgex.web.dto.Dto$ProblemSummary">
         <include refid="summarySelect"/>
         WHERE p.slug = #{slug}
-        <include refid="summaryGroupBy"/>
     </select>
 
     <select id="selectStatement" resultType="string">
