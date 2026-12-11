@@ -17,11 +17,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.ArrayDeque;
-import java.util.Deque;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 public class SubmissionService {
@@ -85,6 +82,7 @@ public class SubmissionService {
         }
 
         Dto.ProblemSummary problem = problems.find(req.problemId())
+                .filter(p -> p.published() || user.isAdmin())
                 .orElseThrow(() -> ApiException.notFound("problem"));
 
         enforceRate(user.id());

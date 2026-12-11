@@ -1,6 +1,7 @@
 package com.judgex.service;
 
 import com.judgex.auth.UserPrincipal;
+import com.judgex.common.ApiException;
 import com.judgex.config.JudgexProps;
 import com.judgex.mq.TaskDispatch;
 import com.judgex.repo.ProblemMapper;
@@ -15,10 +16,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import org.springframework.http.HttpStatus;
 
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -81,6 +84,19 @@ class SubmissionServiceTest {
         verify(submissions, never()).insert(anyLong(), anyLong(), anyString(), anyString(), anyString());
         verify(tasks, never()).enqueue(anyLong());
         verify(stats, never()).incrementSubmissions(anyLong());
+    }
+
+    @Test
+    void studentCannotSubmitToUnpublishedProblem() {
+        var draft = new Dto.ProblemSummary(PROBLEM_ID, "draft", "Draft", "EASY", "",
+                1000, 256, false, "STDIN", null, 0, 0, 0);
+        when(problems.find(PROBLEM_ID)).thenReturn(Optional.of(draft));
+
+        assertThatThrownBy(() -> service.create(user, request, null))
+                .isInstanceOfSatisfying(ApiException.class,
+                        e -> assertThat(e.status()).isEqualTo(HttpStatus.NOT_FOUND));
+        verify(limiter, never()).acquire(anyLong(), eq(20));
+        verify(tasks, never()).enqueue(anyLong());
     }
 
     @Test

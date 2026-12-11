@@ -46,6 +46,7 @@ spring:
           max-idle: 8
 
 judgex:
+  public-deployment: ${JUDGEX_PUBLIC_DEPLOYMENT:false}
   # HS256 secret. Replace in production.
   jwt-secret: ${JUDGEX_JWT_SECRET:judgex-dev-secret-please-change-in-production-0123456789}
   token-ttl-hours: 12

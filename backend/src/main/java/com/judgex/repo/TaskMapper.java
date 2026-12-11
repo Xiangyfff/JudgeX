@@ -39,6 +39,8 @@ public interface TaskMapper {
 
     List<Lease> selectExpiredLeases(@Param("now") LocalDateTime now, @Param("limit") int limit);
 
+    Long lockExpired(@Param("lease") Lease lease, @Param("now") LocalDateTime now);
+
     int requeueRow(@Param("taskId") long taskId,
                    @Param("workerId") String workerId,
                    @Param("attempt") int attempt,

@@ -47,9 +47,6 @@ public class AuthFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         String token = bearer(request);
-        if (token == null) {
-            token = request.getParameter("token"); // EventSource cannot set headers
-        }
         UserPrincipal user = jwt.verify(token);
         if (user == null) {
             reject(response, HttpServletResponse.SC_UNAUTHORIZED, "UNAUTHORIZED", "missing or expired token");

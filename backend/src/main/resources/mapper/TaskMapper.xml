@@ -47,6 +47,14 @@
         LIMIT #{limit}
     </select>
 
+    <select id="lockExpired" resultType="java.lang.Long">
+        SELECT id FROM judge_tasks
+        WHERE id = #{lease.taskId} AND submission_id = #{lease.submissionId}
+          AND worker_id = #{lease.workerId} AND attempts = #{lease.attempts}
+          AND status = 'ASSIGNED' AND lease_expires_at &lt;= #{now}
+        FOR UPDATE
+    </select>
+
     <update id="requeueRow">
         UPDATE judge_tasks
            SET status = 'QUEUED',
@@ -65,6 +73,7 @@
            SET lease_expires_at = #{leaseUntil}, updated_at = #{now}
          WHERE worker_id = #{workerId}
            AND status = 'ASSIGNED'
+           AND lease_expires_at &gt; #{now}
     </update>
 
     <update id="complete">

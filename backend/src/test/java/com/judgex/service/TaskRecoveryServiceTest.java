@@ -8,6 +8,9 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -29,8 +32,16 @@ class TaskRecoveryServiceTest {
     private final TaskRecoveryService service = new TaskRecoveryService(tasks, submissions, results);
 
     @Test
+    void renewedLeaseDoesNotTouchSubmission() {
+        when(tasks.lockExpired(eq(LEASE), any())).thenReturn(null);
+        assertThat(service.recover(LEASE)).isEqualTo(TaskRecoveryService.Outcome.STALE);
+        verify(submissions, never()).resetForRetry(SUBMISSION_ID, ATTEMPT);
+    }
+
+    @Test
     @DisplayName("当前 attempt 可重置提交并原子地放回队列")
     void currentAttemptIsRequeued() {
+        when(tasks.lockExpired(eq(LEASE), any())).thenReturn(TASK_ID);
         when(submissions.resetForRetry(SUBMISSION_ID, ATTEMPT)).thenReturn(true);
         when(tasks.requeue(TASK_ID, WORKER, ATTEMPT)).thenReturn(true);
 
@@ -40,6 +51,7 @@ class TaskRecoveryServiceTest {
     @Test
     @DisplayName("旧 attempt 已失去提交所有权时不再排队")
     void staleAttemptIsIgnored() {
+        when(tasks.lockExpired(eq(LEASE), any())).thenReturn(TASK_ID);
         when(submissions.resetForRetry(SUBMISSION_ID, ATTEMPT)).thenReturn(false);
         when(submissions.statusOf(SUBMISSION_ID)).thenReturn("RUNNING");
 
@@ -50,6 +62,7 @@ class TaskRecoveryServiceTest {
     @Test
     @DisplayName("提交已完成后只收尾任务，不把终态重置为 QUEUED")
     void completedSubmissionOnlyFinishesTask() {
+        when(tasks.lockExpired(eq(LEASE), any())).thenReturn(TASK_ID);
         when(submissions.resetForRetry(SUBMISSION_ID, ATTEMPT)).thenReturn(false);
         when(submissions.statusOf(SUBMISSION_ID)).thenReturn("DONE");
 
@@ -67,6 +80,7 @@ class TaskRecoveryServiceTest {
                 SUBMISSION_ID, 7L, "Alice", 3L, "A+B", "a-plus-b",
                 "java", "RUNNING", null, 0, 0, 0, 0,
                 "2026-11-28T12:00:00", null);
+        when(tasks.lockExpired(eq(exhausted), any())).thenReturn(TASK_ID);
         when(submissions.find(SUBMISSION_ID)).thenReturn(Optional.of(row));
         when(results.finishAndPublish(
                 row, "SYSTEM_ERROR", 0, "judge node lost after 3 attempts", 0L,

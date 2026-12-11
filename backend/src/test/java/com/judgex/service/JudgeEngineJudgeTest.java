@@ -15,17 +15,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Optional;
 import java.util.function.Supplier;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -93,13 +94,20 @@ class JudgeEngineJudgeTest {
         when(sandbox.exec(anyList(), any(Path.class), anyString(), anyInt(), anyInt(), anyInt()))
                 .thenReturn(new ExecResult(1, "", "Main.java:1: error: ';' expected",
                         12, 12, 0, false, false, null));
-        when(results.finishAndPublish(row, "CE", 0, "Main.java:1: error: ';' expected", 12L, ATTEMPT))
-                .thenReturn(true);
+        String compileOutput = "Main.java:1: error: ';' expected";
+        var done = new Dto.SubmissionRow(SUBMISSION_ID, row.userId(), row.user(), row.problemId(),
+                row.problemTitle(), row.problemSlug(), row.language(), "DONE", "CE", 0, 12,
+                0, 0, row.createdAt(), "2026-01-01 00:00:01");
+        when(results.finishAndPublish(row, "CE", 0, compileOutput, 12L, ATTEMPT))
+                .thenAnswer(call -> {
+                    when(submissions.find(SUBMISSION_ID)).thenReturn(Optional.of(done));
+                    return true;
+                });
 
         engine.judge(SUBMISSION_ID, ATTEMPT);
 
         verify(results).finishAndPublish(row, "CE", 0, "Main.java:1: error: ';' expected", 12L, ATTEMPT);
-        verify(hub).finish(eq(SUBMISSION_ID), anyMap());
+        verify(hub).finish(done, List.of(), compileOutput);
         verify(submissions, never()).addResult(anyLong(), anyInt(), anyLong(), anyInt(), anyString(),
                 anyInt(), anyInt(), anyString(), anyString(), anyInt());
     }
@@ -118,6 +126,24 @@ class JudgeEngineJudgeTest {
         verify(results).finishAndPublish(row, "SYSTEM_ERROR", 0, "", 0L, ATTEMPT);
         verify(submissions, never()).addResult(anyLong(), anyInt(), anyLong(), anyInt(), anyString(),
                 anyInt(), anyInt(), anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    void retriesUseDifferentWorkDirectories() {
+        when(languages.get("java")).thenReturn(javaLanguage());
+        when(submissions.source(SUBMISSION_ID)).thenReturn("class Main {}");
+        when(submissions.markRunning(SUBMISSION_ID, ATTEMPT + 1)).thenReturn(1);
+        Set<Path> paths = new HashSet<>();
+        when(sandbox.exec(anyList(), any(Path.class), anyString(), anyInt(), anyInt(), anyInt()))
+                .thenAnswer(call -> {
+                    paths.add(call.getArgument(1));
+                    return new ExecResult(1, "", "compile error", 12, 12, 0, false, false, null);
+                });
+
+        engine.judge(SUBMISSION_ID, ATTEMPT);
+        engine.judge(SUBMISSION_ID, ATTEMPT + 1);
+
+        assertThat(paths).hasSize(2).allSatisfy(dir -> assertThat(dir).doesNotExist());
     }
 
     @Test

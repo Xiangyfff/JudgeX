@@ -48,23 +48,28 @@ public class ProgressHub {
     public void publish(long submissionId, String type, Object payload) {
         Dto.EventEnvelope envelope = new Dto.EventEnvelope(type, submissionId, payload);
         send(bySubmission.get(submissionId), type, envelope);
-        send(global, type, envelope);
+        if (!"compiled".equals(type)) {
+            send(global, type, envelope);
+        }
     }
 
-    public void finish(long submissionId, Object payload) {
-        Dto.EventEnvelope envelope = new Dto.EventEnvelope("submission:done", submissionId, payload);
+    public void finish(Dto.SubmissionRow row, List<Dto.TestResultRow> cases, String compileOutput) {
+        long submissionId = row.id();
+        String type = "submission:done";
+        Dto.EventEnvelope envelope = new Dto.EventEnvelope(type, submissionId, Map.of(
+                "row", row, "cases", cases, "compileOutput", compileOutput == null ? "" : compileOutput));
         List<SseEmitter> list = bySubmission.remove(submissionId);
         if (list != null) {
             for (SseEmitter emitter : list) {
                 try {
-                    emitter.send(SseEmitter.event().name("submission:done").data(envelope));
+                    emitter.send(SseEmitter.event().name(type).data(envelope));
                     emitter.complete();
                 } catch (Exception ignored) {
                     // client already gone
                 }
             }
         }
-        send(global, "submission:done", envelope);
+        send(global, type, new Dto.EventEnvelope(type, submissionId, Map.of("row", row)));
     }
 
     private void send(List<SseEmitter> emitters, String event, Object data) {

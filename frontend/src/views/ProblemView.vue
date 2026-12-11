@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import CodeEditor from '../components/CodeEditor.vue'
 import VerdictPill from '../components/VerdictPill.vue'
-import { api, streamUrl, type LanguageStatus, type ProblemDetail, type SubmissionDetail } from '../lib/api'
+import { api, openEventStream, type LanguageStatus, type ProblemDetail, type SubmissionDetail } from '../lib/api'
 import { renderMarkdown } from '../lib/markdown'
 import { fmtDuration, timeAgo } from '../lib/format'
 import { toast } from '../lib/toast'
@@ -27,7 +27,7 @@ const compileLog = ref('')
 const submitting = ref(false)
 const elapsed = ref(0)
 
-let es: EventSource | null = null
+let es: ReturnType<typeof openEventStream> | null = null
 let timer: number | undefined
 
 const templates: Record<string, string> = {
@@ -96,6 +96,7 @@ function applyDetail(detail: SubmissionDetail) {
     phase.value = 'done'
     statusText.value = ''
     if (timer) window.clearInterval(timer)
+    es?.close()
   }
 }
 
@@ -168,7 +169,7 @@ function startTimer() {
 
 function openStream(id: number) {
   es?.close()
-  es = new EventSource(streamUrl(`/submissions/${id}/events`))
+  es = openEventStream(`/submissions/${id}/events`)
 
   es.addEventListener('snapshot', (ev) => {
     const payload = JSON.parse((ev as MessageEvent).data)
@@ -222,18 +223,19 @@ function openStream(id: number) {
     es?.close()
   })
 
-  es.onerror = () => {
-    // Streams are best-effort; the detail endpoint is the source of truth.
-    if (phase.value === 'running') pollOnce(id)
-  }
+  const { signal } = es
+  es.addEventListener('error', () => { void pollUntilDone(id, signal) })
 }
 
-async function pollOnce(id: number) {
-  try {
-    const detail = await api.submission(id)
-    applyDetail(detail)
-  } catch {
-    /* ignore */
+async function pollUntilDone(id: number, signal: AbortSignal) {
+  while (!signal.aborted && phase.value === 'running') {
+    try {
+      const detail = await api.submission(id)
+      if (!signal.aborted) applyDetail(detail)
+    } catch {
+      // Retry transient failures on the next poll.
+    }
+    if (!signal.aborted) await new Promise(resolve => window.setTimeout(resolve, 2000))
   }
 }
 

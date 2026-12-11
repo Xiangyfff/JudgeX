@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Compile once, run every test case, aggregate a verdict.
@@ -92,8 +93,7 @@ public class JudgeEngine {
             }
 
             String source = submissions.source(submissionId);
-            // Cached per problem for an hour: the package only changes through the admin
-            // API, which evicts it inside its own transaction.
+            // Admin edits invalidate the cached judge package after the database commit.
             List<ProblemMapper.JudgeCase> cases = cache.judgeCases(row.problemId(),
                     () -> problems.judgeCases(row.problemId()));
             if (cases.isEmpty()) {
@@ -113,7 +113,10 @@ public class JudgeEngine {
                 }
                 source = wrapped;
             }
-            workDir = Files.createDirectories(Path.of(props.sandbox().workDir(), "sub-" + submissionId));
+            // A recovered attempt can start while the previous process is still exiting.
+            Path workRoot = Files.createDirectories(Path.of(props.sandbox().workDir()));
+            String workName = "sub-" + submissionId + "-" + attempt + "-" + UUID.randomUUID();
+            workDir = Files.createDirectory(workRoot.resolve(workName));
             Files.writeString(workDir.resolve(lang.extension()), source, StandardCharsets.UTF_8);
 
             if (lang.needsCompile()) {
@@ -218,11 +221,8 @@ public class JudgeEngine {
                 log.info("submission {} already finished, late {} result dropped", submissionId, verdict);
                 return;
             }
-            List<Dto.TestResultRow> results = submissions.results(submissionId);
-            hub.finish(submissionId, Map.of(
-                    "row", row,
-                    "cases", results,
-                    "compileOutput", compileOutput == null ? "" : compileOutput));
+            submissions.find(submissionId).ifPresent(finished ->
+                    hub.finish(finished, submissions.results(submissionId), compileOutput));
             if ("AC".equals(verdict)) {
                 // Ranking is derived data: never let a Redis hiccup fail a judgement.
                 try {

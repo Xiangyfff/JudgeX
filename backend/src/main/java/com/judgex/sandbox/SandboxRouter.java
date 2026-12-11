@@ -16,27 +16,17 @@ public class SandboxRouter implements SandboxRunner {
     private static final Logger log = LoggerFactory.getLogger(SandboxRouter.class);
 
     private final DockerSandbox docker;
-    private final LocalSandbox local;
     private final SandboxRunner active;
 
     public SandboxRouter(JudgexProps props, DockerSandbox docker, LocalSandbox local) {
         this.docker = docker;
-        this.local = local;
         String mode = props.sandbox().mode() == null ? "auto" : props.sandbox().mode();
-        SandboxRunner chosen;
-        switch (mode) {
-            case "docker" -> {
-                if (docker.available()) {
-                    chosen = docker;
-                } else {
-                    docker.logFallback();
-                    chosen = local;
-                }
-            }
-            case "local" -> chosen = local;
-            default -> chosen = docker.available() ? docker : local;
-        }
-        this.active = chosen;
+        this.active = switch (mode) {
+            case "docker" -> docker;
+            case "local" -> local;
+            case "auto" -> docker.available() ? docker : local;
+            default -> throw new IllegalArgumentException("Unknown sandbox mode: " + mode);
+        };
         log.info("sandbox runner = {} (requested: {})", active.name(), mode);
     }
 

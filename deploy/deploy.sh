@@ -17,7 +17,7 @@ echo "==> building backend"
 (cd backend && mvn -q -DskipTests package)
 
 echo "==> building frontend"
-(cd frontend && npm ci --no-audit --no-fund && npm run build)
+(cd frontend && npm install --no-package-lock --no-audit --no-fund && npm run build)
 
 if ! docker image inspect judgex-runner:latest >/dev/null 2>&1; then
     echo "==> building judge image (772 MB, one-off)"

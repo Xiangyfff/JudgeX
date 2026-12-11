@@ -4,7 +4,7 @@ setlocal
 cd /d "%~dp0backend"
 
 if not exist "target\judgex-backend-1.0.0.jar" (
-  echo [!] jar not found. Build it first, see README.md section 7.
+  echo [!] jar not found. Build it first, see README.md, Quick Start step 5.
   exit /b 1
 )
 

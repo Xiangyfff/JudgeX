@@ -154,6 +154,7 @@ sequenceDiagram
 | :--- | :--- | :--- |
 | JDK | 17 | 后端运行环境 |
 | MySQL | 8.0 | 必需，表结构由 Flyway 在启动时自动建好 |
+| Maven | 3.9 | 从源码构建与运行后端测试 |
 | Node.js | 22 | 仅在需要重新构建前端时使用 |
 | Redis | 7 | 可选，缺失时自动降级到内存实现 |
 | Docker | 可选 | 跑 RocketMQ，或把沙箱切换到容器隔离 |
@@ -172,6 +173,8 @@ Flyway 只建表、不建库，所以库要手动建；库里的 10 张表由启
 `JUDGEX_DB_URL`、`JUDGEX_DB_USER`、`JUDGEX_DB_PASSWORD`。
 
 ### 2. 启动后端
+
+首次从 Git 克隆时，先按第 5 步构建前端和后端。
 
 ```bash
 cd backend
@@ -197,7 +200,7 @@ java -jar target/judgex-backend-1.0.0.jar
 不要改 `V1__init.sql`——Flyway 会记住每个已执行脚本的 checksum，改一个字符启动就失败。改表就新增一个脚本：
 
 ```text
-backend/src/main/resources/db/migration/V2__add_problem_hint.sql
+backend/src/main/resources/db/migration/V5__add_problem_hint.sql
 ```
 
 规则三条：
@@ -208,7 +211,7 @@ backend/src/main/resources/db/migration/V2__add_problem_hint.sql
 
 ### 4. 可选中间件
 
-Redis 与 RocketMQ 都不是必需的。没有 Redis 就少一层加速（限流退回内存、排行榜返回空）；没有 RocketMQ 只是判题从"毫秒级唤醒"退化成"2 秒一次兜底轮询"，通知留在发件箱等 broker 回来。
+Redis 与 RocketMQ 都是可选组件。Redis 不可用时，限流退回内存，排行榜返回空。MQ 关闭或 broker 不可用时，判题依靠约 2 秒一次的兜底轮询。MQ 已启用但 broker 不可用时，发件箱会保留并重试结果通知，达到重试上限后进入死信。关闭 MQ 时仅保存判题结果。
 
 Docker 用来跑"容器沙箱"这一档：进程级沙箱是默认值，容器沙箱要多一个镜像。
 
@@ -236,15 +239,18 @@ docker run -d --name judgex-mq-broker --network judgex-mq -p 10913:10913 \
 
 ```bash
 cd frontend
-node node_modules/vite/bin/vite.js build
+npm install --no-package-lock --no-audit --no-fund
+npm run build
 
 cd ../backend
 rm -rf src/main/resources/static && mkdir -p src/main/resources/static
 cp -r ../frontend/dist/. src/main/resources/static/
 
-/path/to/mvn -o -B -DskipTests -Daether.syncContext.named.factory=noop package
+mvn -B package
 java -jar target/judgex-backend-1.0.0.jar
 ```
+
+`mvn test` 在 `backend` 目录运行默认测试。真实 MySQL 测试的环境要求见 [后续改进](docs/IMPROVEMENT-BACKLOG.md)。
 
 ### 常见问题
 
@@ -299,7 +305,7 @@ JudgeX
 
 ## 性能
 
-判题平台的瓶颈不在请求量，在 CPU 秒。下面这组数字是在迁移到 MySQL 之前的 H2 版本上测的（本机 4 核、4 个判题槽位），压测脚本是 `tmp/loadtest.mjs` 和 `tmp/burst.mjs`，可以复跑。
+判题平台的瓶颈不在请求量，在 CPU 秒。下面这组数字是在迁移到 MySQL 之前的 H2 版本上测的（本机 4 核、4 个判题槽位），当时的压测脚本保存在本地临时目录，公开仓库暂时缺少复跑脚本。
 
 | 维度 | 场景 | 结果 |
 | --- | --- | --- |
@@ -310,7 +316,7 @@ JudgeX
 
 三点说明：
 
-- 提交接口能打到 3816 QPS，是因为它只做一次 INSERT 就返回，不代表产能。真实产能是 1.36 题/秒，卡在 4 个沙箱槽位上。
+- 3816 QPS 对应题库读取接口。提交接口单独测试了 60 个并发请求。四个判题槽位的历史判题吞吐量为 1.36 题/秒。
 - 突发时端到端时延从 1.2 秒涨到 23 秒，是队列在吸收压力，不是系统变慢：接口没有超时，也没有拒绝一个请求。
 - 打这组数字时，把"每用户 1 个进行中任务"和"每分钟 20 次提交"临时调高了，否则 3 个演示账号打不出并发。
 

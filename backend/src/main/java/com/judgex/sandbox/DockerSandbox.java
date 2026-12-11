@@ -377,8 +377,4 @@ public class DockerSandbox implements SandboxRunner {
             return "";
         }
     }
-
-    public void logFallback() {
-        log.warn("docker sandbox requested but daemon is unreachable; falling back to local-process sandbox");
-    }
 }

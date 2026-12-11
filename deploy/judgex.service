@@ -8,6 +8,7 @@ Type=simple
 User=judgex
 Group=judgex
 WorkingDirectory=/opt/judgex/backend
+Environment=JUDGEX_PUBLIC_DEPLOYMENT=true
 EnvironmentFile=/etc/judgex/judgex.env
 # SerialGC: small heap, short lives, and one less knob to tune on a 2 vCPU box.
 # java.io.tmpdir must sit outside the private /tmp: the sandbox bind-mounts a clock

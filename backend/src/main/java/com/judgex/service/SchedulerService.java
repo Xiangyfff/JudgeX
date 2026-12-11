@@ -223,7 +223,7 @@ public class SchedulerService {
             return;
         }
         long remainingMs = Duration.between(LocalDateTime.now(), state.leaseExpiresAt()).toMillis();
-        if (remainingMs > 1000) {
+        if (remainingMs > 0) {
             dispatch.leaseAlarm(taskId, state.submissionId(), delayLevelFor(remainingMs));
             return;
         }
@@ -267,10 +267,8 @@ public class SchedulerService {
                             lease.taskId(), lease.submissionId(), lease.attempts());
                 }
                 case DEAD -> {
-                    hub.finish(lease.submissionId(), Map.of(
-                            "row", submissions.find(lease.submissionId()).orElse(null),
-                            "cases", List.of(),
-                            "compileOutput", ""));
+                    submissions.find(lease.submissionId()).ifPresent(row ->
+                            hub.finish(row, submissions.results(row.id()), submissions.compileOutput(row.id())));
                     log.warn("task {} dead-lettered after {} attempts",
                             lease.taskId(), lease.attempts());
                 }

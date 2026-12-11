@@ -6,10 +6,12 @@ import com.judgex.web.dto.Dto;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
+
 /**
  * Applies the two database changes involved in lease recovery in one transaction.
  *
- * <p>Recovery first resets the submission while it still belongs to the expired attempt, then
+ * <p>Recovery locks the matching expired task row before it resets the submission while it still belongs to the expired attempt, then
  * requeues the task with the same attempt token. If either update loses to a late worker, the
  * whole transaction rolls back instead of leaving a QUEUED task attached to a DONE submission.
  */
@@ -37,6 +39,9 @@ public class TaskRecoveryService {
 
     @Transactional
     public Outcome recover(TaskMapper.Lease lease) {
+        if (tasks.lockExpired(lease, LocalDateTime.now()) == null) {
+            return Outcome.STALE;
+        }
         if (lease.attempts() >= MAX_ATTEMPTS) {
             return exhaust(lease);
         }
@@ -61,6 +66,9 @@ public class TaskRecoveryService {
         if (row == null) {
             return Outcome.STALE;
         }
+        if ("QUEUED".equals(row.status())) {
+            submissions.markRunning(lease.submissionId(), lease.attempts());
+        }
         boolean finished = results.finishAndPublish(
                 row,
                 "SYSTEM_ERROR",
@@ -69,8 +77,11 @@ public class TaskRecoveryService {
                 0,
                 lease.attempts());
         if (!finished) {
-            tasks.complete(lease.taskId(), lease.workerId(), lease.attempts());
-            return Outcome.ALREADY_DONE;
+            if ("DONE".equals(submissions.statusOf(lease.submissionId())) || "DONE".equals(row.status())) {
+                tasks.complete(lease.taskId(), lease.workerId(), lease.attempts());
+                return Outcome.ALREADY_DONE;
+            }
+            return Outcome.STALE;
         }
         if (!tasks.deadLetter(lease.taskId(), lease.workerId(), lease.attempts(),
                 "lease expired after " + lease.attempts() + " attempts")) {

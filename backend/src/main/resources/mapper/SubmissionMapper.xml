@@ -69,10 +69,14 @@
     </select>
 
     <select id="results" resultType="com.judgex.web.dto.Dto$TestResultRow">
-        SELECT ordinal, verdict, time_ms, memory_kb, stdout, stderr, points
-        FROM test_results
-        WHERE submission_id = #{submissionId}
-        ORDER BY ordinal
+        SELECT r.ordinal, r.verdict, r.time_ms, r.memory_kb,
+               CASE WHEN tc.hidden = 0 THEN r.stdout ELSE '' END AS stdout,
+               CASE WHEN tc.hidden = 0 THEN r.stderr ELSE '' END AS stderr,
+               r.points
+        FROM test_results r
+        LEFT JOIN test_cases tc ON tc.id = r.case_id
+        WHERE r.submission_id = #{submissionId}
+        ORDER BY r.ordinal
     </select>
 
     <!-- attempts is the fencing token: a newer claim invalidates every older run. -->
@@ -104,10 +108,10 @@
 
     <update id="resetRow">
         UPDATE submissions
-           SET status = 'QUEUED', verdict = NULL, started_at = NULL
+           SET status = 'QUEUED', verdict = NULL, started_at = NULL, run_attempt = #{attempt}
          WHERE id = #{id}
-           AND status = 'RUNNING'
-           AND run_attempt = #{attempt}
+           AND ((status = 'RUNNING' AND run_attempt = #{attempt})
+             OR (status = 'QUEUED' AND run_attempt &lt; #{attempt}))
     </update>
 
     <insert id="insertResult">

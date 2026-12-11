@@ -66,7 +66,7 @@ sudo -u judgex git clone https://github.com/Xiangyfff/JudgeX.git /opt/judgex
 ```bash
 cd /opt/judgex/backend && sudo -u judgex mvn -DskipTests package
 cd /opt/judgex && sudo docker build -t judgex-runner:latest docker/runner
-cd /opt/judgex/frontend && sudo -u judgex npm ci && sudo -u judgex npm run build
+cd /opt/judgex/frontend && sudo -u judgex npm install --no-package-lock --no-audit --no-fund && sudo -u judgex npm run build
 ```
 
 镜像只在第一次需要构建（约 772MB），之后 `deploy/deploy.sh` 发现已存在就跳过。
@@ -92,7 +92,7 @@ curl -s http://127.0.0.1:18900/api/health
 # {"status":"UP","sandbox":"docker","redis":"UP","languages":3,...}
 ```
 
-`sandbox` 必须是 `docker`。如果是 `local`，说明 `JUDGEX_SANDBOX` 没生效，**此时任何登录用户都能在你的服务器上执行任意代码**。
+在公网部署中将 `JUDGEX_SANDBOX` 设为 `docker`。显式指定 Docker 后，守护进程不可用会使判题返回 `SYSTEM_ERROR`。`/api/health` 的 `sandbox` 字段表示当前选择的执行模式，部署后还需提交一道示例题验证容器判题。
 
 ## 6. Nginx
 
@@ -211,3 +211,9 @@ sudo systemctl restart systemd-journald
 | 跑完检查 `docker ps -a` | 0 个残留 |
 
 `reboot` 之后 45～60 秒恢复 200，`systemctl is-enabled judgex nginx mysql redis-server docker` 五个都是 enabled。
+
+## 已有云服务器更新 P0
+
+将仓库的 Nginx 变更合并到现有 HTTPS 虚拟主机，保留证书配置和 HTTP 到 HTTPS 的跳转。`limit_req_zone` 放在 Nginx 的 `http` 上下文中。执行 `sudo nginx -t` 通过后再重载。验证 HTTP 请求会跳转或收到 426，短时间内的集中登录请求会收到 429。
+
+启用 `JUDGEX_PUBLIC_DEPLOYMENT=true` 前，检查 JWT 密钥、数据库密码和 Docker 的非 root UID/GID。已存在数据库里的管理员密码需要单独检查，初始化变量只影响首次建号。更新 systemd 单元后执行 `daemon-reload`。前后端需要一起发布，因为 SSE 现在通过 Authorization 请求头认证。发布后通过 HTTPS 登录并提交示例题，检查实时进度和最终判定。

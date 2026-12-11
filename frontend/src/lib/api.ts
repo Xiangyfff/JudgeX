@@ -270,7 +270,47 @@ export const api = {
     })
 }
 
-export function streamUrl(path: string): string {
-  const token = session.token ?? ''
-  return `/api${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
+export function openEventStream(path: string) {
+  const events = new EventTarget()
+  const abort = new AbortController()
+  void (async () => {
+    try {
+      const response = await fetch(`/api${path}`, {
+        headers: { Authorization: `Bearer ${session.token ?? ''}`, Accept: 'text/event-stream' },
+        signal: abort.signal
+      })
+      if (!response.ok || !response.body) throw new Error('SSE unavailable')
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+      try {
+        let buffer = ''
+        while (!abort.signal.aborted) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += value
+          const frames = buffer.split(/\r?\n\r?\n/)
+          buffer = frames.pop() ?? ''
+          for (const frame of frames) {
+            let event = 'message'
+            const data: string[] = []
+            for (const line of frame.split(/\r?\n/)) {
+              if (line.startsWith('event:')) event = line.slice(6).trim()
+              if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
+            }
+            if (data.length) events.dispatchEvent(new MessageEvent(event, { data: data.join('\n') }))
+          }
+        }
+      } finally {
+        reader.releaseLock()
+      }
+    } catch {
+      // Fall back to the submission detail endpoint.
+    } finally {
+      if (!abort.signal.aborted) events.dispatchEvent(new Event('error'))
+    }
+  })()
+  return {
+    addEventListener: events.addEventListener.bind(events),
+    close: () => abort.abort(),
+    signal: abort.signal
+  }
 }

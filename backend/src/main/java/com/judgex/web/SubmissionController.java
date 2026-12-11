@@ -58,6 +58,9 @@ public class SubmissionController {
         SseEmitter emitter = hub.subscribeSubmission(id);
         try {
             emitter.send(SseEmitter.event().name("snapshot").data(Map.of("submission", snapshot)));
+            if ("DONE".equals(snapshot.row().status())) {
+                emitter.complete();
+            }
         } catch (Exception e) {
             emitter.completeWithError(e);
         }

@@ -12,9 +12,8 @@ import java.util.List;
 /**
  * Drains the outbox into RocketMQ.
  *
- * <p>Ordering guarantees we rely on: a row is claimed with a CAS update and leased for 30s,
- * so a crashed relay cannot cause a second send; a duplicate send would in any case be
- * absorbed by the consumer's idempotency key.
+ * <p>A CAS claims each row with a 30-second lease. If the send succeeds but the state update
+ * fails, the row can be sent again after recovery. The consumer's unique key absorbs duplicates.
  */
 @Component
 public class OutboxRelay {
