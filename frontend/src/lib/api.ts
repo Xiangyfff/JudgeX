@@ -290,6 +290,7 @@ export function openEventStream(path: string) {
           const frames = buffer.split(/\r?\n\r?\n/)
           buffer = frames.pop() ?? ''
           for (const frame of frames) {
+            if (abort.signal.aborted) return
             let event = 'message'
             const data: string[] = []
             for (const line of frame.split(/\r?\n/)) {

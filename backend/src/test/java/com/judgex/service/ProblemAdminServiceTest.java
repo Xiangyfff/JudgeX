@@ -25,7 +25,14 @@ class ProblemAdminServiceTest {
     private final ProblemStatsMapper stats = mock(ProblemStatsMapper.class);
     private final ProblemCacheService cache = mock(ProblemCacheService.class);
 
-    private final ProblemAdminService service = new ProblemAdminService(problems, stats, cache);
+    private final ProblemAdminService service = new ProblemAdminService(problems, stats, cache, versions());
+
+    private ProblemVersionService versions() {
+        var mapper = mock(com.judgex.repo.ProblemVersionMapper.class);
+        when(mapper.advance(anyLong())).thenReturn(1);
+        when(mapper.snapshot(anyLong())).thenReturn(1);
+        return new ProblemVersionService(mapper);
+    }
 
     private final Dto.ProblemUpsertRequest request = new Dto.ProblemUpsertRequest(
             "two-sum", "两数之和", "EASY", "数组", "题目", 1000, 256, true,

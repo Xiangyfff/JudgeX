@@ -9,7 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 
 /**
- * Applies the two database changes involved in lease recovery in one transaction.
+ * Keeps initial claim and expired-lease recovery in short, separate transactions.
  *
  * <p>Recovery locks the matching expired task row before it resets the submission while it still belongs to the expired attempt, then
  * requeues the task with the same attempt token. If either update loses to a late worker, the
@@ -35,6 +35,13 @@ public class TaskRecoveryService {
         this.tasks = tasks;
         this.submissions = submissions;
         this.results = results;
+    }
+
+    // Read the fencing token under the same lock as the winning update. A paused
+    // claimant must not resume later and accidentally pick up another worker's token.
+    @Transactional
+    public TaskMapper.ClaimedTask claim(long taskId, String workerId, long leaseSeconds) {
+        return tasks.tryClaim(taskId, workerId, leaseSeconds) ? tasks.claimed(taskId) : null;
     }
 
     @Transactional

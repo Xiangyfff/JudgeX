@@ -16,9 +16,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.util.List;
-import java.util.Map;
 
 @Service
 public class SubmissionService {
@@ -53,7 +53,7 @@ public class SubmissionService {
         this.stats = stats;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     public Dto.SubmissionRow create(UserPrincipal user, Dto.CreateSubmissionRequest req, String idemKey) {
         if (req.problemId() == null) {
             throw ApiException.badRequest("problemId is required");
@@ -100,7 +100,7 @@ public class SubmissionService {
         // after commit. A lost ping only costs one fallback poll — the task row is the truth.
         dispatch.taskQueued(id);
         Dto.SubmissionRow row = submissions.find(id).orElseThrow();
-        hub.publish(id, "status", Map.of("status", "QUEUED", "submissionId", id));
+        hub.queuedAfterCommit(id);
         log.info("submission {} accepted for user {} problem {}", id, user.id(), problem.slug());
         return row;
     }
@@ -113,11 +113,17 @@ public class SubmissionService {
      * Source code and per-case output belong to the author. Everyone else, except an admin,
      * gets a 403 — the id is sequential, so "logged in" is not an authorisation.
      */
-    public Dto.SubmissionDetail detail(long id, UserPrincipal viewer) {
+    public Dto.SubmissionRow authorize(long id, UserPrincipal viewer) {
         Dto.SubmissionRow row = submissions.find(id).orElseThrow(() -> ApiException.notFound("submission"));
         if (row.userId() != viewer.id() && !viewer.isAdmin()) {
             throw ApiException.forbidden("this submission belongs to another user");
         }
+        return row;
+    }
+
+    @Transactional(readOnly = true)
+    public Dto.SubmissionDetail detail(long id, UserPrincipal viewer) {
+        var row = authorize(id, viewer);
         return new Dto.SubmissionDetail(row, submissions.source(id),
                 submissions.compileOutput(id), submissions.results(id));
     }

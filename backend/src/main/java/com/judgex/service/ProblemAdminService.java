@@ -26,11 +26,14 @@ public class ProblemAdminService {
 
     private static final Logger log = LoggerFactory.getLogger(ProblemAdminService.class);
 
+    private final ProblemVersionService versions;
     private final ProblemMapper problems;
     private final ProblemStatsMapper stats;
     private final ProblemCacheService cache;
 
-    public ProblemAdminService(ProblemMapper problems, ProblemStatsMapper stats, ProblemCacheService cache) {
+    public ProblemAdminService(ProblemMapper problems, ProblemStatsMapper stats, ProblemCacheService cache,
+                               ProblemVersionService versions) {
+        this.versions = versions;
         this.problems = problems;
         this.stats = stats;
         this.cache = cache;
@@ -42,6 +45,7 @@ public class ProblemAdminService {
         if (id > 0) {
             // A fresh problem has no submissions yet; the row keeps the list query uniform.
             stats.ensure(id);
+            versions.revise(id, () -> {});
         }
         afterCommit(id);
         return id;
@@ -49,7 +53,7 @@ public class ProblemAdminService {
 
     @Transactional
     public void update(long id, Dto.ProblemUpsertRequest req) {
-        problems.update(id, req);
+        versions.revise(id, () -> problems.update(id, req));
         afterCommit(id);
     }
 
@@ -62,13 +66,13 @@ public class ProblemAdminService {
 
     @Transactional
     public void replaceCases(long id, List<Dto.TestCaseUpsertRequest> cases) {
-        problems.replaceCases(id, cases);
+        versions.revise(id, () -> problems.replaceCases(id, cases));
         afterCommit(id);
     }
 
     @Transactional
     public void addCase(long id, Dto.TestCaseUpsertRequest c) {
-        problems.insertCase(id, c);
+        versions.revise(id, () -> problems.insertCase(id, c));
         afterCommit(id);
     }
 

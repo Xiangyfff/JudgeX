@@ -10,7 +10,6 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.List;
-import java.util.Map;
 
 @RestController
 @RequestMapping("/api/submissions")
@@ -54,16 +53,7 @@ public class SubmissionController {
     public SseEmitter events(@RequestAttribute(AuthFilter.USER_ATTR) UserPrincipal user,
                              @PathVariable long id) {
         // Authorise before subscribing: an unauthorised caller must not even join the feed.
-        Dto.SubmissionDetail snapshot = submissions.detail(id, user);
-        SseEmitter emitter = hub.subscribeSubmission(id);
-        try {
-            emitter.send(SseEmitter.event().name("snapshot").data(Map.of("submission", snapshot)));
-            if ("DONE".equals(snapshot.row().status())) {
-                emitter.complete();
-            }
-        } catch (Exception e) {
-            emitter.completeWithError(e);
-        }
-        return emitter;
+        submissions.authorize(id, user);
+        return hub.subscribeSubmission(id);
     }
 }

@@ -37,7 +37,7 @@ public class ProblemCacheService {
 
     private static final String LIST_PUBLIC = "problem:list:public";
     private static final String LIST_ADMIN = "problem:list:admin";
-    private static final String PACKAGE_PREFIX = "problem:pkg:";
+    private static final String PACKAGE_PREFIX = "problem:version:";
 
     private static final long DEFAULT_LIST_TTL_MS = 5_000;
     private static final long DEFAULT_LIST_JITTER_MS = 1_000;
@@ -81,15 +81,15 @@ public class ProblemCacheService {
     }
 
     /** Internal judge package (includes hidden cases): never exposed over HTTP, never logged. */
-    public List<ProblemMapper.JudgeCase> judgeCases(long problemId,
+    public List<ProblemMapper.JudgeCase> judgeCases(long versionId,
                                                     Supplier<List<ProblemMapper.JudgeCase>> dbLoader) {
-        return cached(keyPrefix + PACKAGE_PREFIX + problemId, packageTtlMs, packageJitterMs,
+        return cached(keyPrefix + PACKAGE_PREFIX + versionId, packageTtlMs, packageJitterMs,
                 PACKAGE_TYPE, dbLoader);
     }
 
-    /** Admin write path: the list and that problem's package are stale after any change. */
+    /** Immutable packages expire naturally. Evict the legacy key during the transition. */
     public void invalidateProblem(long problemId) {
-        delete(keyPrefix + PACKAGE_PREFIX + problemId);
+        delete(keyPrefix + "problem:pkg:" + problemId);
         invalidateLists();
     }
 

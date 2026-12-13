@@ -78,7 +78,7 @@ const totalCases = computed(
   () => submission.value?.row.totalCases || totalOverride.value || problem.value?.cases.length || 0
 )
 const passedCases = computed(() => {
-  if (submission.value) return submission.value.row.passedCases
+  if (submission.value && phase.value === 'done') return submission.value.row.passedCases
   return liveCases.value.filter((c) => c.verdict === 'AC').length
 })
 const progress = computed(() => {
@@ -92,6 +92,8 @@ function applyDetail(detail: SubmissionDetail) {
   submission.value = detail
   liveCases.value = detail.cases.map((c) => ({ ordinal: c.ordinal, verdict: c.verdict, timeMs: c.timeMs }))
   compileLog.value = detail.compileOutput ?? ''
+  if (detail.row.status === 'QUEUED') statusText.value = '排队中…'
+  if (detail.row.status === 'RUNNING') statusText.value = '逐用例评测中…'
   if (detail.row.status === 'DONE') {
     phase.value = 'done'
     statusText.value = ''
@@ -128,12 +130,15 @@ function resetCode() {
   toast('已恢复代码模板', 'info')
 }
 
+let disposed = false
+
 async function submit() {
   if (!problem.value || submitting.value) return
   if (!code.value.trim()) {
     toast('代码不能为空', 'err')
     return
   }
+  es?.close()
   submitting.value = true
   phase.value = 'running'
   submission.value = null
@@ -148,6 +153,7 @@ async function submit() {
       language: lang.value,
       sourceCode: code.value
     })
+    if (disposed) return
     totalOverride.value = row.totalCases
     openStream(row.id)
   } catch (e) {
@@ -179,6 +185,10 @@ function openStream(id: number) {
   es.addEventListener('status', (ev) => {
     const p = JSON.parse((ev as MessageEvent).data)
     const s = p?.payload?.status
+    if (p?.payload?.reset) {
+      liveCases.value = []
+      compileLog.value = ''
+    }
     if (s === 'RUNNING') statusText.value = '沙箱启动中…'
     else if (s === 'QUEUED') statusText.value = '排队中…'
   })
@@ -235,12 +245,13 @@ async function pollUntilDone(id: number, signal: AbortSignal) {
     } catch {
       // Retry transient failures on the next poll.
     }
-    if (!signal.aborted) await new Promise(resolve => window.setTimeout(resolve, 2000))
+    if (!signal.aborted && phase.value === 'running') await new Promise(resolve => window.setTimeout(resolve, 2000))
   }
 }
 
 onMounted(load)
 onBeforeUnmount(() => {
+  disposed = true
   es?.close()
   if (timer) window.clearInterval(timer)
 })

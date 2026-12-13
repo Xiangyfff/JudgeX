@@ -36,8 +36,6 @@ public interface ProblemMapper {
 
     List<Dto.TestCaseView> cases(@Param("problemId") long problemId, @Param("includeHidden") boolean includeHidden);
 
-    List<JudgeCase> judgeCases(@Param("problemId") long problemId);
-
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insertRow(Map<String, Object> row);
 

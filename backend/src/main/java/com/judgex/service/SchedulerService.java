@@ -19,11 +19,12 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -64,7 +65,7 @@ public class SchedulerService {
     /** Released by the dispatch consumer; one permit is enough to mean "go look". */
     private final Semaphore wake = new Semaphore(0);
     private final AtomicLong lastWakeNanos = new AtomicLong();
-    private final AtomicInteger active = new AtomicInteger();
+    private final Set<TaskMapper.ClaimedTask> executing = ConcurrentHashMap.newKeySet();
     private final ExecutorService pool;
     private final String workerId;
     private final String host;
@@ -146,19 +147,18 @@ public class SchedulerService {
             try {
                 List<Long> candidates = tasks.candidates(1);
                 for (Long taskId : candidates) {
-                    if (tasks.tryClaim(taskId, workerId, props.worker().leaseSeconds())) {
-                        TaskMapper.ClaimedTask task = tasks.claimed(taskId);
+                    TaskMapper.ClaimedTask task = recovery.claim(taskId, workerId, props.worker().leaseSeconds());
+                    if (task != null) {
                         long wokeAt = lastWakeNanos.get();
                         if (wokeAt > 0) {
                             log.debug("claimed task {} {} ms after wake", task.id(),
                                     Math.max(0, (System.nanoTime() - wokeAt) / 1_000_000));
                         }
-                        active.incrementAndGet();
-                        claimed = true;
                         // Arm the alarm before the work starts: if this JVM dies now, the
                         // broker still holds a message that will bring the task back.
                         dispatch.leaseAlarm(task.id(), task.submissionId(), props.mq().leaseDelayLevel());
                         pool.execute(() -> runTask(task));
+                        claimed = true;
                         break;
                     }
                 }
@@ -176,20 +176,15 @@ public class SchedulerService {
     }
 
     private void runTask(TaskMapper.ClaimedTask task) {
+        executing.add(task);
         try {
             engine.judge(task.submissionId(), task.attempts());
-            if (!tasks.complete(task.id(), workerId, task.attempts())) {
-                log.warn("task {} attempt {} lost its claim before completion",
-                        task.id(), task.attempts());
-            }
         } catch (Exception e) {
-            log.error("task {} failed: {}", task.id(), e.toString(), e);
-            if (!tasks.deadLetter(task.id(), workerId, task.attempts(), e.getMessage())) {
-                log.warn("task {} attempt {} lost its claim before dead-lettering",
-                        task.id(), task.attempts());
-            }
+            // Failed commits must stay recoverable. Only a committed verdict can close a task.
+            log.error("judge task {} attempt {} failed, leaving lease for recovery",
+                    task.id(), task.attempts(), e);
         } finally {
-            active.decrementAndGet();
+            executing.remove(task);
             slots.release();
         }
     }
@@ -199,13 +194,12 @@ public class SchedulerService {
         if (!props.worker().enabled()) {
             return;
         }
-        workers.heartbeat(workerId, host, props.worker().concurrency(), active.get());
+        workers.heartbeat(workerId, host, props.worker().concurrency(), executing.size());
         // Same fact, two audiences: the table is the durable record, the TTL key is the
         // "who is alive right now" answer that needs no sweep.
-        presence.beat(workerId, host, props.worker().concurrency(), active.get());
-        int renewed = tasks.renewLeases(workerId, props.worker().leaseSeconds());
-        if (renewed > 0) {
-            log.debug("renewed {} leases for {}", renewed, workerId);
+        presence.beat(workerId, host, props.worker().concurrency(), executing.size());
+        for (TaskMapper.ClaimedTask task : executing) {
+            tasks.renewLease(task, workerId, props.worker().leaseSeconds());
         }
     }
 
@@ -267,8 +261,7 @@ public class SchedulerService {
                             lease.taskId(), lease.submissionId(), lease.attempts());
                 }
                 case DEAD -> {
-                    submissions.find(lease.submissionId()).ifPresent(row ->
-                            hub.finish(row, submissions.results(row.id()), submissions.compileOutput(row.id())));
+                    submissions.find(lease.submissionId()).ifPresent(hub::finish);
                     log.warn("task {} dead-lettered after {} attempts",
                             lease.taskId(), lease.attempts());
                 }
@@ -311,7 +304,7 @@ public class SchedulerService {
     }
 
     public int activeTasks() {
-        return active.get();
+        return executing.size();
     }
 
     public String workerId() {

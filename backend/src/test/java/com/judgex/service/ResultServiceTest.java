@@ -105,7 +105,7 @@ class ResultServiceTest {
     }
 
     private ResultService service(JudgexProps props) {
-        return new ResultService(submissions, outbox, new ObjectMapper(), props, stats);
+        return new ResultService(submissions, outbox, new ObjectMapper(), props, stats, mock(com.judgex.repo.TaskMapper.class));
     }
 
     private static JudgexProps propsWithMq(boolean enabled) {

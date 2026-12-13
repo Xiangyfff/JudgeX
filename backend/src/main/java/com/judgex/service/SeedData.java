@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -32,12 +33,16 @@ public class SeedData implements ApplicationRunner {
     @Value("${judgex.seed.student-password:student123}")
     private String studentPassword;
 
-    public SeedData(UserMapper users, ProblemMapper problems) {
+    private final ProblemVersionService versions;
+
+    public SeedData(UserMapper users, ProblemMapper problems, ProblemVersionService versions) {
+        this.versions = versions;
         this.users = users;
         this.problems = problems;
     }
 
     @Override
+    @Transactional
     public void run(ApplicationArguments args) {
         if (!enabled) {
             log.info("demo seeding disabled (judgex.seed.enabled=false)");
@@ -271,7 +276,7 @@ public class SeedData implements ApplicationRunner {
 
     private void addProblem(Dto.ProblemUpsertRequest problem, List<Dto.TestCaseUpsertRequest> cases) {
         long id = problems.insert(problem);
-        problems.replaceCases(id, cases);
+        versions.revise(id, () -> problems.replaceCases(id, cases));
     }
 
     private static Dto.TestCaseUpsertRequest c(int ordinal, String input, String output) {

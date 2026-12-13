@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.judgex.repo.ProblemVersionMapper">
+    <update id="advance">
+        UPDATE problems SET current_version = current_version + 1 WHERE id = #{id}
+    </update>
+    <insert id="snapshot">
+        INSERT INTO problem_versions (problem_id, version_no, slug, title, statement, time_limit_ms, memory_limit_mb, judge_mode, signature)
+        SELECT id, current_version, slug, title, statement, time_limit_ms, memory_limit_mb, judge_mode, signature
+        FROM problems WHERE id = #{id}
+    </insert>
+    <insert id="copyCases">
+        INSERT INTO problem_version_cases (version_id, case_id, ordinal, input, expected_output, points, hidden)
+        SELECT v.id, tc.id, tc.ordinal, tc.input, tc.expected_output, tc.points, tc.hidden
+        FROM test_cases tc
+        JOIN problems p ON p.id = tc.problem_id
+        JOIN problem_versions v ON v.problem_id = p.id AND v.version_no = p.current_version
+        WHERE p.id = #{id}
+    </insert>
+    <select id="submissionVersion" resultType="long">
+        SELECT problem_version_id FROM submissions WHERE id = #{submissionId}
+    </select>
+    <select id="judgeCases" resultType="com.judgex.repo.ProblemMapper$JudgeCase">
+        SELECT tc.case_id AS id, tc.ordinal, tc.input, tc.expected_output, tc.points,
+               v.time_limit_ms, v.memory_limit_mb, v.judge_mode, v.signature
+        FROM problem_version_cases tc JOIN problem_versions v ON v.id = tc.version_id
+        WHERE v.id = #{versionId} ORDER BY tc.ordinal, tc.case_id
+    </select>
+</mapper>

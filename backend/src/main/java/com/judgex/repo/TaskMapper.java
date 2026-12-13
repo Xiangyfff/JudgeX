@@ -46,7 +46,11 @@ public interface TaskMapper {
                    @Param("attempt") int attempt,
                    @Param("now") LocalDateTime now);
 
-    int renewLeases(@Param("workerId") String workerId,
+    Long lockOwned(@Param("submissionId") long submissionId, @Param("workerId") String workerId,
+                   @Param("attempt") int attempt, @Param("now") LocalDateTime now);
+
+    int renewLease(@Param("taskId") long taskId, @Param("attempt") int attempt,
+                    @Param("workerId") String workerId,
                     @Param("leaseUntil") LocalDateTime leaseUntil,
                     @Param("now") LocalDateTime now);
 
@@ -79,7 +83,7 @@ public interface TaskMapper {
 
     /**
      * Compare-and-set claim. Two workers racing for the same row: exactly one
-     * update affects a row, the other sees 0 and moves on. No locks held.
+     * update affects a row, the other sees 0 and moves on.
      */
     default boolean tryClaim(long taskId, String workerId, long leaseSeconds) {
         LocalDateTime now = LocalDateTime.now();
@@ -102,9 +106,9 @@ public interface TaskMapper {
      * Lease renewal. Without this a long-running judge (many test cases) would
      * look dead to the reclaimer and get executed twice.
      */
-    default int renewLeases(String workerId, long leaseSeconds) {
+    default int renewLease(ClaimedTask task, String workerId, long leaseSeconds) {
         LocalDateTime now = LocalDateTime.now();
-        return renewLeases(workerId, now.plusSeconds(leaseSeconds), now);
+        return renewLease(task.id(), task.attempts(), workerId, now.plusSeconds(leaseSeconds), now);
     }
 
     default boolean complete(long taskId, String workerId, int attempt) {

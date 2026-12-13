@@ -2,6 +2,7 @@ package com.judgex.service;
 
 import com.judgex.config.JudgexProps;
 import com.judgex.repo.ProblemMapper;
+import com.judgex.repo.ProblemVersionMapper;
 import com.judgex.repo.SubmissionMapper;
 import com.judgex.redis.LeaderboardService;
 import com.judgex.redis.ProblemCacheService;
@@ -15,6 +16,7 @@ import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -42,7 +44,7 @@ public class JudgeEngine {
     private static final int JITTER_TOLERANCE_MS = 100;
 
     private final SubmissionMapper submissions;
-    private final ProblemMapper problems;
+    private final ProblemVersionMapper problems;
     private final LanguageRegistry languages;
     private final SandboxRunner sandbox;
     private final ProgressHub hub;
@@ -51,7 +53,7 @@ public class JudgeEngine {
     private final ResultService results;
     private final ProblemCacheService cache;
 
-    public JudgeEngine(SubmissionMapper submissions, ProblemMapper problems, LanguageRegistry languages,
+    public JudgeEngine(SubmissionMapper submissions, ProblemVersionMapper problems, LanguageRegistry languages,
                        SandboxRunner sandbox, ProgressHub hub, JudgexProps props,
                        LeaderboardService leaderboard, ResultService results,
                        ProblemCacheService cache) {
@@ -93,9 +95,8 @@ public class JudgeEngine {
             }
 
             String source = submissions.source(submissionId);
-            // Admin edits invalidate the cached judge package after the database commit.
-            List<ProblemMapper.JudgeCase> cases = cache.judgeCases(row.problemId(),
-                    () -> problems.judgeCases(row.problemId()));
+            long version = problems.submissionVersion(submissionId);
+            List<ProblemMapper.JudgeCase> cases = cache.judgeCases(version, () -> problems.judgeCases(version));
             if (cases.isEmpty()) {
                 finish(submissionId, attempt, "SYSTEM_ERROR", 0, "problem has no test cases", 0);
                 return;
@@ -132,6 +133,9 @@ public class JudgeEngine {
                     finish(submissionId, attempt, "CE", 0,
                             compileLog.isBlank() ? "compilation failed" : compileLog,
                             compileTimeMs);
+                    return;
+                }
+                if (submissions.compiled(submissionId, attempt, compileLog) == 0) {
                     return;
                 }
                 hub.publish(submissionId, "compiled", Map.of("log", compileLog, "timeMs", compileTimeMs));
@@ -197,14 +201,8 @@ public class JudgeEngine {
             log.info("judged submission {} verdict={} score={} in {}ms (worker {})",
                     submissionId, overall, score, System.currentTimeMillis() - startedAt,
                     Thread.currentThread().getName());
-        } catch (Exception e) {
-            log.error("judge failed for submission {}: {}", submissionId, e.toString(), e);
-            try {
-                finish(submissionId, attempt, "SYSTEM_ERROR", 0,
-                        "judge crashed: " + e.getMessage(), 0);
-            } catch (Exception ignored) {
-                // nothing else we can do
-            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot prepare judge workspace", e);
         } finally {
             deleteQuietly(workDir);
             MDC.remove("traceId");
@@ -217,12 +215,11 @@ public class JudgeEngine {
             // Verdict + outbox row commit together; delivery to the broker happens later.
             // A submission that already reached a terminal state must not be overwritten by a
             // late result (replayed task, expired lease, duplicated execution).
-            if (!results.finishAndPublish(row, verdict, score, compileOutput, totalTime, attempt)) {
+            if (!results.finishClaim(row, verdict, score, compileOutput, totalTime, attempt)) {
                 log.info("submission {} already finished, late {} result dropped", submissionId, verdict);
                 return;
             }
-            submissions.find(submissionId).ifPresent(finished ->
-                    hub.finish(finished, submissions.results(submissionId), compileOutput));
+            submissions.find(submissionId).ifPresent(hub::finish);
             if ("AC".equals(verdict)) {
                 // Ranking is derived data: never let a Redis hiccup fail a judgement.
                 try {

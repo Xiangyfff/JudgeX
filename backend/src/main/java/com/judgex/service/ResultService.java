@@ -5,14 +5,17 @@ import com.judgex.config.JudgexProps;
 import com.judgex.mq.OutboxMapper;
 import com.judgex.repo.ProblemStatsMapper;
 import com.judgex.repo.SubmissionMapper;
+import com.judgex.repo.TaskMapper;
 import com.judgex.web.dto.Dto;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -33,9 +36,11 @@ public class ResultService {
     private final ObjectMapper mapper;
     private final JudgexProps props;
     private final ProblemStatsMapper stats;
+    private final TaskMapper tasks;
 
     public ResultService(SubmissionMapper submissions, OutboxMapper outbox, ObjectMapper mapper,
-                         JudgexProps props, ProblemStatsMapper stats) {
+                         JudgexProps props, ProblemStatsMapper stats, TaskMapper tasks) {
+        this.tasks = tasks;
         this.submissions = submissions;
         this.outbox = outbox;
         this.mapper = mapper;
@@ -44,7 +49,23 @@ public class ResultService {
     }
 
     @Transactional
-    public boolean finishAndPublish(Dto.SubmissionRow row, String verdict, int score,
+    public boolean finishClaim(Dto.SubmissionRow row, String verdict, int score,
+                               String compileOutput, long totalMs, int attempt) {
+        String worker = props.worker().id();
+        Long taskId = tasks.lockOwned(row.id(), worker, attempt, LocalDateTime.now());
+        if (taskId == null) {
+            return false;
+        }
+        if (!finishAndPublish(row, verdict, score, compileOutput, totalMs, attempt)
+                || !tasks.complete(taskId, worker, attempt)) {
+            throw new IllegalStateException("Inconsistent judge claim " + taskId + "/" + attempt);
+        }
+        return true;
+    }
+
+    // Called only after locking the task, including the expired-lease path to DEAD.
+    @Transactional(propagation = Propagation.MANDATORY)
+    boolean finishAndPublish(Dto.SubmissionRow row, String verdict, int score,
                                     String compileOutput, long totalMs, int attempt) {
         int written = submissions.finish(row.id(), attempt, "DONE", verdict, score,
                 compileOutput, totalMs);

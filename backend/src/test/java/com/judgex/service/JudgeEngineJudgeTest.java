@@ -2,6 +2,7 @@ package com.judgex.service;
 
 import com.judgex.config.JudgexProps;
 import com.judgex.repo.ProblemMapper;
+import com.judgex.repo.ProblemVersionMapper;
 import com.judgex.repo.SubmissionMapper;
 import com.judgex.redis.LeaderboardService;
 import com.judgex.redis.ProblemCacheService;
@@ -44,7 +45,7 @@ class JudgeEngineJudgeTest {
     private static final int ATTEMPT = 3;
 
     private final SubmissionMapper submissions = mock(SubmissionMapper.class);
-    private final ProblemMapper problems = mock(ProblemMapper.class);
+    private final ProblemVersionMapper problems = mock(ProblemVersionMapper.class);
     private final LanguageRegistry languages = mock(LanguageRegistry.class);
     private final SandboxRunner sandbox = mock(SandboxRunner.class);
     private final ProgressHub hub = mock(ProgressHub.class);
@@ -76,7 +77,8 @@ class JudgeEngineJudgeTest {
         when(submissions.find(SUBMISSION_ID)).thenReturn(Optional.of(row));
         when(submissions.markRunning(SUBMISSION_ID, ATTEMPT)).thenReturn(1);
         when(submissions.results(SUBMISSION_ID)).thenReturn(List.of());
-        when(problems.judgeCases(row.problemId())).thenReturn(List.of(
+        when(problems.submissionVersion(SUBMISSION_ID)).thenReturn(77L);
+        when(problems.judgeCases(77L)).thenReturn(List.of(
                 new ProblemMapper.JudgeCase(10L, 1, "", "", 100, 1000, 256, "STDIN", null)));
     }
 
@@ -98,7 +100,7 @@ class JudgeEngineJudgeTest {
         var done = new Dto.SubmissionRow(SUBMISSION_ID, row.userId(), row.user(), row.problemId(),
                 row.problemTitle(), row.problemSlug(), row.language(), "DONE", "CE", 0, 12,
                 0, 0, row.createdAt(), "2026-01-01 00:00:01");
-        when(results.finishAndPublish(row, "CE", 0, compileOutput, 12L, ATTEMPT))
+        when(results.finishClaim(row, "CE", 0, compileOutput, 12L, ATTEMPT))
                 .thenAnswer(call -> {
                     when(submissions.find(SUBMISSION_ID)).thenReturn(Optional.of(done));
                     return true;
@@ -106,8 +108,8 @@ class JudgeEngineJudgeTest {
 
         engine.judge(SUBMISSION_ID, ATTEMPT);
 
-        verify(results).finishAndPublish(row, "CE", 0, "Main.java:1: error: ';' expected", 12L, ATTEMPT);
-        verify(hub).finish(done, List.of(), compileOutput);
+        verify(results).finishClaim(row, "CE", 0, "Main.java:1: error: ';' expected", 12L, ATTEMPT);
+        verify(hub).finish(done);
         verify(submissions, never()).addResult(anyLong(), anyInt(), anyLong(), anyInt(), anyString(),
                 anyInt(), anyInt(), anyString(), anyString(), anyInt());
     }
@@ -119,11 +121,11 @@ class JudgeEngineJudgeTest {
         when(submissions.source(SUBMISSION_ID)).thenReturn("class Main {}");
         when(sandbox.exec(anyList(), any(Path.class), anyString(), anyInt(), anyInt(), anyInt()))
                 .thenReturn(new ExecResult(-1, "", "", 0, -1, 0, false, false, "docker daemon down"));
-        when(results.finishAndPublish(row, "SYSTEM_ERROR", 0, "", 0L, ATTEMPT)).thenReturn(true);
+        when(results.finishClaim(row, "SYSTEM_ERROR", 0, "", 0L, ATTEMPT)).thenReturn(true);
 
         engine.judge(SUBMISSION_ID, ATTEMPT);
 
-        verify(results).finishAndPublish(row, "SYSTEM_ERROR", 0, "", 0L, ATTEMPT);
+        verify(results).finishClaim(row, "SYSTEM_ERROR", 0, "", 0L, ATTEMPT);
         verify(submissions, never()).addResult(anyLong(), anyInt(), anyLong(), anyInt(), anyString(),
                 anyInt(), anyInt(), anyString(), anyString(), anyInt());
     }
@@ -150,12 +152,12 @@ class JudgeEngineJudgeTest {
     @DisplayName("节点不支持该语言 -> SYSTEM_ERROR，且不创建工目录、不跑沙箱")
     void unsupportedLanguageProducesSystemError() {
         when(languages.get("java")).thenReturn(null);
-        when(results.finishAndPublish(row, "SYSTEM_ERROR", 0,
+        when(results.finishClaim(row, "SYSTEM_ERROR", 0,
                 "language not supported on this node: java", 0L, ATTEMPT)).thenReturn(true);
 
         engine.judge(SUBMISSION_ID, ATTEMPT);
 
-        verify(results).finishAndPublish(row, "SYSTEM_ERROR", 0,
+        verify(results).finishClaim(row, "SYSTEM_ERROR", 0,
                 "language not supported on this node: java", 0L, ATTEMPT);
         verifyNoInteractions(sandbox);
         verifyNoInteractions(problems);

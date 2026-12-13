@@ -14,7 +14,7 @@
         LIMIT #{limit}
     </select>
 
-    <!-- The claim is the whole concurrency story: one UPDATE, no locks, 0 rows = lost race. -->
+    <!-- Claim and read the token in one short transaction. Zero rows means another worker won. -->
     <update id="claim">
         UPDATE judge_tasks
            SET status = 'ASSIGNED',
@@ -68,10 +68,18 @@
            AND attempts = #{attempt}
     </update>
 
-    <update id="renewLeases">
+    <!-- Both completion and recovery lock the task first, then the submission. -->
+    <select id="lockOwned" resultType="long">
+        SELECT id FROM judge_tasks
+        WHERE submission_id = #{submissionId} AND worker_id = #{workerId}
+          AND attempts = #{attempt} AND status = 'ASSIGNED' AND lease_expires_at &gt; #{now}
+        FOR UPDATE
+    </select>
+
+    <update id="renewLease">
         UPDATE judge_tasks
            SET lease_expires_at = #{leaseUntil}, updated_at = #{now}
-         WHERE worker_id = #{workerId}
+         WHERE id = #{taskId} AND attempts = #{attempt} AND worker_id = #{workerId}
            AND status = 'ASSIGNED'
            AND lease_expires_at &gt; #{now}
     </update>

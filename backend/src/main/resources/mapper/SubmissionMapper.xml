@@ -21,19 +21,25 @@
                s.total_time_ms,
                (SELECT COUNT(*) FROM test_results r
                  WHERE r.submission_id = s.id AND r.verdict = 'AC') AS passed_cases,
-               (SELECT COUNT(*) FROM test_results r
-                 WHERE r.submission_id = s.id) AS total_cases,
+               (SELECT COUNT(*) FROM problem_version_cases vc
+                 WHERE vc.version_id = s.problem_version_id) AS total_cases,
                DATE_FORMAT(s.created_at, '%Y-%m-%dT%H:%i:%s') AS created_at,
                DATE_FORMAT(s.finished_at, '%Y-%m-%dT%H:%i:%s') AS finished_at
         FROM submissions s
         JOIN users u ON u.id = s.user_id
-        JOIN problems p ON p.id = s.problem_id
+        JOIN problem_versions p ON p.id = s.problem_version_id
     </sql>
 
     <insert id="insertRow" useGeneratedKeys="true" keyProperty="id">
-        INSERT INTO submissions (user_id, problem_id, language, source_code, status, idem_key)
-        VALUES (#{userId}, #{problemId}, #{language}, #{source}, 'QUEUED', #{idemKey})
+        INSERT INTO submissions (user_id, problem_id, problem_version_id, language, source_code, status, idem_key)
+        VALUES (#{userId}, #{problemId}, #{versionId}, #{language}, #{source}, 'QUEUED', #{idemKey})
     </insert>
+
+    <select id="currentVersion" resultType="long">
+        SELECT v.id FROM problems p JOIN problem_versions v
+          ON v.problem_id = p.id AND v.version_no = p.current_version
+        WHERE p.id = #{problemId}
+    </select>
 
     <select id="selectIdByIdem" resultType="java.lang.Long">
         SELECT id FROM submissions WHERE user_id = #{userId} AND idem_key = #{idemKey}
@@ -74,7 +80,8 @@
                CASE WHEN tc.hidden = 0 THEN r.stderr ELSE '' END AS stderr,
                r.points
         FROM test_results r
-        LEFT JOIN test_cases tc ON tc.id = r.case_id
+        JOIN submissions s ON s.id = r.submission_id
+        LEFT JOIN problem_version_cases tc ON tc.version_id = s.problem_version_id AND tc.case_id = r.case_id
         WHERE r.submission_id = #{submissionId}
         ORDER BY r.ordinal
     </select>
@@ -108,7 +115,7 @@
 
     <update id="resetRow">
         UPDATE submissions
-           SET status = 'QUEUED', verdict = NULL, started_at = NULL, run_attempt = #{attempt}
+           SET status = 'QUEUED', verdict = NULL, compile_output = NULL, started_at = NULL, run_attempt = #{attempt}
          WHERE id = #{id}
            AND ((status = 'RUNNING' AND run_attempt = #{attempt})
              OR (status = 'QUEUED' AND run_attempt &lt; #{attempt}))
@@ -124,6 +131,15 @@
           AND s.status = 'RUNNING'
           AND s.run_attempt = #{attempt}
     </insert>
+
+    <select id="attemptOf" resultType="int">
+        SELECT run_attempt FROM submissions WHERE id = #{id}
+    </select>
+
+    <update id="compiled">
+        UPDATE submissions SET compile_output = #{log}
+        WHERE id = #{id} AND status = 'RUNNING' AND run_attempt = #{attempt}
+    </update>
 
     <select id="activeCount" resultType="int">
         SELECT COUNT(*) FROM submissions

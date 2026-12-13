@@ -118,7 +118,7 @@ judgex:
     max-attempts: 6
   # Cache-aside snapshots in Redis. Both entries are rebuildable from MySQL, so a cache
   # outage only costs latency. The list TTL is short because submission counters are not
-  # invalidated on every submit; the package TTL is long because admin edits evict it.
+  # invalidated on every submit. Immutable packages use separate version keys.
   cache:
     problem-list-ttl-ms: ${JUDGEX_PROBLEM_LIST_TTL_MS:5000}
     problem-list-jitter-ms: ${JUDGEX_PROBLEM_LIST_JITTER_MS:1000}

@@ -55,22 +55,6 @@
         ORDER BY ordinal
     </select>
 
-    <select id="judgeCases" resultType="com.judgex.repo.ProblemMapper$JudgeCase">
-        SELECT tc.id,
-               tc.ordinal,
-               tc.input,
-               tc.expected_output,
-               tc.points,
-               p.time_limit_ms,
-               p.memory_limit_mb,
-               p.judge_mode,
-               p.signature
-        FROM test_cases tc
-        JOIN problems p ON p.id = tc.problem_id
-        WHERE tc.problem_id = #{problemId}
-        ORDER BY tc.ordinal
-    </select>
-
     <insert id="insertRow" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO problems (slug, title, difficulty, tags, statement,
                               time_limit_ms, memory_limit_mb, published, judge_mode, signature)

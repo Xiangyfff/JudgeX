@@ -36,12 +36,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class TaskClaimMySqlIT {
 
-    private static final String HOST = "127.0.0.1:3306";
+    private static final String HOST = "127.0.0.1:" + Integer.parseInt(System.getenv("JX_IT_PORT"));
+    private static final String PASSWORD = System.getenv("JX_IT_PASS");
     private static final String PARAMS =
             "?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai"
                     + "&useSSL=false&allowPublicKeyRetrieval=true";
     private static final String ADMIN_URL = "jdbc:mysql://" + HOST + "/" + PARAMS;
-    private static final String TEST_DB = "judgex_test";
+    private static final String TEST_DB = "jx_it_" + java.util.UUID.randomUUID().toString().replace("-", "");
     private static final String TEST_URL = "jdbc:mysql://" + HOST + "/" + TEST_DB + PARAMS;
 
     private static DriverManagerDataSource dataSource;
@@ -52,12 +53,11 @@ class TaskClaimMySqlIT {
     @BeforeAll
     static void createDatabaseAndFixtures() throws Exception {
         try (Connection admin = adminConnection(); Statement st = admin.createStatement()) {
-            st.execute("DROP DATABASE IF EXISTS " + TEST_DB);
             st.execute("CREATE DATABASE " + TEST_DB
                     + " DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
         }
 
-        dataSource = new DriverManagerDataSource(TEST_URL, "root", "123456");
+        dataSource = new DriverManagerDataSource(TEST_URL, "root", PASSWORD);
         factory = new MyBatisConfig().sqlSessionFactory(dataSource);
 
         try (Connection c = dataSource.getConnection()) {
@@ -198,11 +198,7 @@ class TaskClaimMySqlIT {
     }
 
     private static Connection adminConnection() throws SQLException {
-        try {
-            return DriverManager.getConnection(ADMIN_URL, "root", "123456");
-        } catch (SQLException rootFailed) {
-            return DriverManager.getConnection(ADMIN_URL, "judgex", "judgex");
-        }
+        return DriverManager.getConnection(ADMIN_URL, "root", PASSWORD);
     }
 
     private static void executeSchema(Connection c) throws Exception {

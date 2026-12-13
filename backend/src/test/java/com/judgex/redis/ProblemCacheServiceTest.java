@@ -94,11 +94,11 @@ class ProblemCacheServiceTest {
     }
 
     @Test
-    @DisplayName("判题包使用按题目区分的 Key，并在命中时不查库")
-    void judgePackageUsesPerProblemKey() throws Exception {
+    @DisplayName("判题包使用按版本区分的 Key，并在命中时不查库")
+    void judgePackageUsesPerVersionKey() throws Exception {
         ProblemMapper.JudgeCase cs = new ProblemMapper.JudgeCase(
                 9L, 1, "1 2", "3", 10, 1000, 256, "STDIN", null);
-        when(values.get(PREFIX + "problem:pkg:7"))
+        when(values.get(PREFIX + "problem:version:7"))
                 .thenReturn(mapper.writeValueAsString(List.of(cs)));
         AtomicInteger loads = new AtomicInteger();
 
@@ -109,6 +109,17 @@ class ProblemCacheServiceTest {
 
         assertThat(loads).hasValue(0);
         assertThat(result).containsExactly(cs);
+    }
+
+    @Test
+    void failedEvictionCannotSelectAnotherVersionsCases() throws Exception {
+        var old = new ProblemMapper.JudgeCase(1, 1, "1", "old", 10, 1000, 256, "STDIN", null);
+        var current = new ProblemMapper.JudgeCase(1, 1, "1", "new", 10, 2000, 256, "STDIN", null);
+        when(values.get(PREFIX + "problem:version:7")).thenReturn(mapper.writeValueAsString(List.of(old)));
+        when(redis.delete(PREFIX + "problem:pkg:3")).thenThrow(new IllegalStateException("offline"));
+        cache.invalidateProblem(3);
+        assertThat(cache.judgeCases(8, () -> List.of(current))).containsExactly(current);
+        assertThat(cache.judgeCases(7, List::of)).containsExactly(old);
     }
 
     @Test

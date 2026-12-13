@@ -21,6 +21,8 @@ public interface SubmissionMapper {
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insertRow(Map<String, Object> row);
 
+    long currentVersion(@Param("problemId") long problemId);
+
     Long selectIdByIdem(@Param("userId") long userId, @Param("idemKey") String idemKey);
 
     Dto.SubmissionRow selectById(@Param("id") long id);
@@ -67,6 +69,10 @@ public interface SubmissionMapper {
                      @Param("stderr") String stderr,
                      @Param("points") int points);
 
+    int attemptOf(@Param("id") long id);
+
+    int compiled(@Param("id") long id, @Param("attempt") int attempt, @Param("log") String log);
+
     int activeCount(@Param("userId") long userId);
 
     String statusOf(@Param("id") long id);
@@ -79,10 +85,15 @@ public interface SubmissionMapper {
         Map<String, Object> row = new HashMap<>();
         row.put("userId", userId);
         row.put("problemId", problemId);
+        // Read under the same snapshot as the publication check. INSERT ... SELECT
+        // would be a current read and could see a concurrent revision instead.
+        row.put("versionId", currentVersion(problemId));
         row.put("language", language);
         row.put("source", source);
         row.put("idemKey", idemKey);
-        insertRow(row);
+        if (insertRow(row) != 1) {
+            throw new IllegalStateException("No current version for problem " + problemId);
+        }
         Object id = row.get("id");
         return id instanceof Number n ? n.longValue() : -1;
     }

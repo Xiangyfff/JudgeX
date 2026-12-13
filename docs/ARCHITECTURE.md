@@ -6,7 +6,7 @@
 
 ## 1. 数据模型
 
-10 张表（8 张核心表 + 事务发件箱与通知），SQL 全部写在 MyBatis 的 Mapper XML 里（没有 JPA——这个场景里查询形态固定，SQL 比 ORM 更好读也更好调）；表结构由 Flyway 的版本化脚本演进，启动时自动执行。
+Flyway 管理 13 张业务表。MyBatis Mapper XML 定义查询与状态变更。
 
 | 表 | 职责 | 关键约束 |
 | --- | --- | --- |
@@ -18,31 +18,34 @@
 | `judge_tasks` | 判题任务：状态、持有者、租约、重试次数、最后一次错误 | 索引 `(status, id)` |
 | `workers` | 节点心跳：最后心跳时间、并发上限、当前负载 | 主键 `worker_id` |
 | `audit_log` | 管理端变更留痕 | — |
+| `problem_stats` | 提交数、AC 数 | 每题一行 |
+| `problem_versions` | 不可变题面、标题、判题参数和签名 | 唯一键 (problem_id, version_no) |
+| `problem_version_cases` | 不可变输入、输出、分值和隐藏标志 | 主键 (version_id, case_id) |
+| `outbox` | 终态通知待投递事件 | event_key 唯一 |
+| `notifications` | 站内通知 | submission_id 唯一 |
 
-**为什么 `submissions` 和 `judge_tasks` 分开**：提交是"用户产生的事实"，任务"谁来跑、跑了几次"是调度内部状态。混在一张表里，一次重试就会污染用户的提交记录；分开之后，重试只动 `judge_tasks`，`submissions` 只在最终判定时写一次。
+### 提交绑定的判题版本
+
+管理端每次创建、修改题目或改动用例，`ProblemVersionService.revise` 先更新父行的版本号，串行化同一题的编辑。修改当前数据、复制题目与测试点在同一事务完成。每次保存生成完整快照，存储开销随改动次数和用例体积增加。
+
+`SubmissionService.create` 首先锁用户行，再在同一可重复读快照中检查发布状态、读取版本并写入 `problem_version_id`。Worker 重试时仍以该版本加载用例。历史记录按版本展示标题与 slug，隐藏输出按版本和原用例 ID 共同匹配，无法匹配时默认隐藏。下架保留历史，管理端物理删除仍沿用删除关联提交的行为。V5 为旧提交回填迁移当时可见的版本，不能复原更早的编辑。
 
 ---
 
 ## 2. 状态机
 
-```
-                 enqueue                claim (CAS)
-  PENDING ──────────────► QUEUED ──────────────────► ASSIGNED
-                             ▲                          │
-                             │  lease expired           │ start
-                             │  (attempts < 3)          ▼
-                             └──────────────────────  RUNNING
-                                                        │
-                        ┌───────────────────────────────┼──────────────────┐
-                        ▼               ▼               ▼                  ▼
-                   SUCCESS(AC)     WA/TLE/MLE/OLE    RE/CE        SYSTEM_ERROR
-                        └───────────────┴───────────────┴──────────────────┘
-                                   submission 终态，不再流转
-```
+| 操作 | judge_tasks | submissions |
+| --- | --- | --- |
+| 受理 | QUEUED | QUEUED |
+| CAS 认领并读取轮次 | ASSIGNED | QUEUED |
+| 启动判题 | ASSIGNED | RUNNING |
+| 正常结束 | DONE | DONE，判定写在 verdict |
+| 回收未超限 | QUEUED | QUEUED，清空编译日志与部分结果 |
+| 回收达到三次上限 | DEAD | DONE，判定为 SYSTEM_ERROR |
 
-- **状态流转用条件更新而不是读-改-写**：认领是 `UPDATE ... WHERE id = ? AND status = 'QUEUED'`，影响 0 行就说明被别人抢走了。每次认领同时把 `attempts + 1`，这个新值就是本次运行的 fencing token。
-- **`SUCCESS` 与 `AC` 的区别**：`SUCCESS` 是"任务跑完了"，`AC` 是"全部用例通过"。任务成功但答案错误，提交判定是 `WA`。
-- 终态不可逆：一旦 `submissions.status` 落终态，后续任何事件都只做幂等忽略。
+`ResultService.finishClaim` 按提交号、Worker、轮次和有效租约锁定任务，再条件更新提交终态、累计 AC、按配置写入 Outbox，最后关闭任务。任一步失败全部回滚，事务外才推送终态并刷新排行榜。回收沿用任务行在前、提交行在后的加锁顺序。旧轮次可能实际执行过代码，只有当前轮次能提交最终结果。
+
+续租只处理本机仍在执行的任务和对应轮次。异常退出时释放槽位并停止续租，保留 ASSIGNED 供过期回收。V6 将历史 DONE 或 DEAD 任务中仍为 QUEUED 或 RUNNING 的提交对应任务标成过期，按同一规则回收。
 
 判定含义：`AC` 通过 · `WA` 答案错 · `TLE` 超时 · `MLE` 超内存 · `OLE` 输出超限 · `RE` 运行错误 · `CE` 编译错误 · `SYSTEM_ERROR` 平台自身故障。
 
@@ -64,7 +67,7 @@ Worker 循环（事件驱动，2s 兜底）:
 
 **租约闹钟会自己续期**：认领时发一条延时 30s 的消息（租约是 45s，所以闹钟一定先到）。闹钟回来时如果租约还活着，就按剩余时间再定一个更长的闹钟；只有租约真的过期了，才走回收流程。这样不依赖"扫描全表"也能在秒级发现死掉的 Worker。
 
-**认领为什么用 CAS 而不是 `SELECT ... FOR UPDATE`**：CAS 只有一条 UPDATE，不需要长事务持锁；抢不到就是 0 行，语义天然幂等。多实例部署时也不需要额外的分布式锁。
+**CAS 认领** 在短事务中条件更新任务并读取新轮次。事务提交后才开始执行判题。
 
 **租约为什么比心跳长**：心跳 3s、租约 45s，比例 15:1。这样即使网络抖 10 秒、GC 停顿几秒，也不会误判 Worker 死亡——**误杀比晚杀代价大得多**（误杀会重复执行，晚杀只是晚几秒出结果）。
 
@@ -87,7 +90,7 @@ Worker 循环（事件驱动，2s 兜底）:
         比对输出（忽略行尾空白）
         写 test_results（重复执行由终态守卫拦在前面）
         推 SSE `case` 事件
-   → 汇总：全过 AC，否则取第一个失败用例的判定；得分为通过用例分值之和
+   → 汇总：全过 AC，否则按 SYSTEM_ERROR、TLE、MLE、OLE、RE、WA 的优先级判定；得分为通过用例分值之和
    → 清理临时目录
 ```
 
@@ -97,9 +100,11 @@ Worker 循环（事件驱动，2s 兜底）:
 
 **时限只算程序自己的运行时间**：每个用例执行前从 `problems.time_limit_ms` / `memory_limit_mb` 取数。容器模式用只读挂载的 `clock.sh` 在程序起止各写一次 `date +%s%N`，宿主从 `/work`（bind mount）读这两个时间戳算出 `runMs`；`local` 模式进程直连，`runMs` 就是墙钟。TLE 判定为 `runMs > time_limit_ms + 100 ms`（抖动容差），写进 `test_results.time_ms` / `submissions.total_time_ms` 的也是 `runMs`。外层 `waitFor(time_limit_ms + 启动宽限)` 只是**保险丝**（docker 默认 3000 ms、local 500 ms，见 `judgex.sandbox.startup-allowance-ms` / `local-startup-allowance-ms`）：被它掐断（拿不到结束时间戳）仍判 TLE，展示为时限本身；容器启动那 0.6～1.2 s 不再进入判定与计时。编译同理：30 s + 3000 ms 宽限，展示用编译进程自身耗时。`MLE` 由运行时自己报的 OOM（`OutOfMemoryError`、`JavaScript heap out of memory` 等）识别——`local` 模式拿不到准确的内存峰值，就只报确定的事。
 
-**重放不会覆盖已出的结果**：开始判题与写入判定都是条件更新（`WHERE id = ? AND status <> 'DONE'`）。回收租约、重复投递、人工重跑带来的迟到结果影响 0 行，直接被丢弃：用户已经看到的判定不会被第二次执行改掉，测试点也不会追加成两份。
+**重放保护**。启动时只接受轮次递增的 QUEUED 提交，编译日志、用例和终态只接受对应轮次的 RUNNING 提交。每个提交的用例序号受唯一索引约束。
 
-**逐用例推送**：`ProgressHub` 为每个 submission 维护一组 `SseEmitter`。判题线程 push 事件时，**先存一份事件快照**，新连进来的客户端立刻收到 `snapshot` 再收增量——避免"打开页面时前面几个用例已经跑完，界面永远缺一块"。
+**逐用例推送**。提交详情流先校验作者或管理员权限，再登记连接、读取初始快照。Redis Pub/Sub 仅携带实例标识和提交号，接收节点对每个活动连接串行读取一致的数据库快照，按轮次、状态和已见用例数输出增量。重复或迟到的通知只触发重新读取，重试时客户端清除上一轮进度。已完成的提交在快照或终态事件发送后结束连接。
+
+Redis 不可用或消息遗漏时，服务端每两秒检查仍有订阅的提交。流断开后，浏览器每两秒查一次详情，离开页面停止。两秒是检查间隔，实际延迟还包含数据库、网络和线程调度时间。全局 /api/events 仍用于本机事件，监控页另行定时查询。
 
 **源码只给作者看**：`GET /api/submissions/{id}` 与它的 `/events` 除了要求登录，还校验提交的 `user_id` 是否等于调用者（管理员除外），否则 403。id 是自增的，能猜到编号不代表有权看别人的代码。
 
@@ -208,11 +213,11 @@ Worker 循环（事件驱动，2s 兜底）:
 - 统计行缺失用 `INSERT IGNORE` 的 `ensure` 补零行，读的时候再用 `COALESCE(ps.submissions,0)`，所以"题存在但没人交过"显示 0 而不是消失。
 - V4 迁移用 `INSERT ... SELECT ... GROUP BY p.id` 从历史 `submissions` 一次性回填，回填结果与实时聚合逐项对得上（`ProblemStatsMySqlIT` 校验）。
 
-**读缓存**：`ProblemCacheService` 两个 key 空间——`jx:problem:list:public|admin`（5s + 0～1s 抖动）和 `jx:problem:pkg:{id}`（60min + 0～5min 抖动）。三条约束：
+**读缓存**：`ProblemCacheService` 两个 key 空间——`jx:problem:list:public|admin`（5s + 0～1s 抖动）和 `jx:problem:version:{versionId}`（60min + 0～5min 抖动）。三条约束：
 
-1. **单飞**：同一个 key 同时只允许一个请求回源，其余请求等它的结果（`ConcurrentHashMap<String, CompletableFuture>`，2s 超时后退化为自己查库），避免缓存击穿时把数据库打穿。
+1. **单飞**：同一 JVM 内相同 key 的并发请求合并回源，其余请求等它的结果（`ConcurrentHashMap<String, CompletableFuture>`，2s 超时后退化为自己查库），避免缓存击穿时把数据库打穿。
 2. **缓存不承载正确性**：Redis 不可用、反序列化失败、写超时，统统回退到数据库，并把坏 key 删掉；TTL 有 1 秒下限，抖动为负时回落到默认值。
-3. **写后失效在 afterCommit**：`ProblemAdminService` 的建/改/删/换测试点都用 `TransactionSynchronization.afterCommit` 删 key——事务回滚就不删，提交后才让旧值失效；删缓存本身失败只记 WARN，绝不回滚写事务。
+3. **写后失效**。事务提交后清理题库列表与旧格式缓存键。判题包按版本寻址，旧包保留到 TTL 到期，删除失败也不会让新版本读取旧包。
 
 **为什么不给提交做失效**：提交只让计数变化，列表最多陈旧 5～6 秒就自然过期；为了一个 +1 去删整页缓存，反而会把读放大成写风暴。
 
@@ -273,6 +278,6 @@ Worker 循环（事件驱动，2s 兜底）:
 
 1. **队列外置**：`judge_tasks` 换成 Redis Stream / RabbitMQ，数据库只存结果。现在是"数据库当队列"，单机几千 QPS 没问题，但会跟业务查询抢连接池。
 2. **容器池预热**：冷启动 200–800ms，占单次判题时间的 10–40%。预热池 + 复用能把这段抹掉，代价是常驻内存。
-3. **多节点**：`JUDGEX_WORKER_ID` 已经预留；把租约表换成 Redis TTL，看门狗改成分布式扫描即可。
+3. **多节点**。目前已支持多 Worker 与跨节点提交进度。后续可评估活动连接数量增加时合并同一提交的快照读取。
 4. **测试点分片**：一个提交的 20 个用例拆到多台机器并行跑，取最慢的那个作为总耗时。
-5. **重判**：题目测试点变更后，把历史提交重新入队——`judge_tasks` 加一个 `reason` 字段就够。
+5. **重判**。当前重试始终使用提交时版本。若新增按新版本重判的功能，需要分别保存原始判定和重判结果。
